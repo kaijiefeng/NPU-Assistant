@@ -194,6 +194,13 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "academic_year": "",
     "freshness_stale_days": "180",
     "freshness_expiry_warn_days": "30",
+    # Batch C: Campus Pack school profile overrides
+    "school_name": "",
+    "school_short_name": "",
+    "ticket_prefix": "",
+    "school_campuses": "[]",
+    "official_email_domains": "[]",
+    "official_phone_prefixes": "[]",
     # v0.2.0 handoff / crisis
     "handoff_enabled": "true",
     "handoff_sla_hours": "24",

@@ -86,6 +86,14 @@ const BUILD_STATUS = {
   failed: { label: '失败', tone: 'red' },
 };
 
+const PAGE_KINDS = [
+  ['', '全部类型'],
+  ['policy', '政策规定'],
+  ['guide', '办事指南'],
+  ['template', '表格模板'],
+  ['contact', '部门联系'],
+];
+
 const state = {
   tab: 'pages',
   readOnly: true,
@@ -101,6 +109,7 @@ const state = {
   pagesLoading: false,
   pagesError: '',
   activeTag: '',
+  activeKind: '',
   tagsExpanded: false,
   search: { query: '', running: false, result: null, error: '' },
   docs: [],
@@ -310,7 +319,7 @@ async function loadPages({ silent = false } = {}) {
   }
   renderPages();
   try {
-    const data = await listWikiPages({ tag: state.activeTag, limit: 50, offset: 0 });
+    const data = await listWikiPages({ tag: state.activeTag, kind: state.activeKind, limit: 50, offset: 0 });
     state.pages = Array.isArray(data?.items) ? data.items : [];
     state.pagesTotal = Number(data?.total ?? state.pages.length);
     state.pagesError = '';
@@ -365,14 +374,14 @@ async function loadSystemInfo() {
 function renderTagFilter() {
   const holder = document.getElementById('tagFilter');
   if (!holder) return;
-  if (!state.treeReady || !state.tree.length) {
-    holder.hidden = true;
-    holder.innerHTML = '';
-    return;
-  }
   holder.hidden = false;
   holder.classList.add('tag-filter-compact');
-  holder.innerHTML = `<div class="tag-filter-bar">
+  const kindChips = `<div class="kind-filter-bar">${PAGE_KINDS.map(([k, label]) => `<button class="tag-filter-item ${state.activeKind === k ? 'is-active' : ''}" type="button" data-action="filter-kind" data-kind="${esc(k)}">${esc(label)}</button>`).join('')}</div>`;
+  if (!state.treeReady || !state.tree.length) {
+    holder.innerHTML = kindChips;
+    return;
+  }
+  holder.innerHTML = `${kindChips}<div class="tag-filter-bar">
     <button class="tag-filter-toggle" type="button" data-action="toggle-tags" aria-expanded="${state.tagsExpanded}" aria-controls="tagOptions">${icon('search')}<span>关键词筛选</span><span class="muted">${state.tree.length}</span>${icon('chevron-down')}</button>
     ${state.activeTag ? `<button class="tag-filter-selection" type="button" data-action="filter-tag" data-tag="" aria-label="清除关键词 ${esc(state.activeTag)}">${esc(state.activeTag)} ${icon('x')}</button>` : '<span class="tag-filter-hint">按需展开，快速定位主题</span>'}
     </div>
@@ -1511,6 +1520,13 @@ export function mountManage(root, context = {}) {
         renderTagFilter();
         loadPages();
         break;
+      case 'filter-kind':
+        state.search = { query: '', running: false, result: null, error: '' };
+        if (searchInput) searchInput.value = '';
+        state.activeKind = trigger.dataset.kind || '';
+        renderTagFilter();
+        loadPages();
+        break;
       case 'open-page':
         openWikiPage(trigger.dataset.id);
         break;
@@ -1648,6 +1664,13 @@ export function mount(root, context = {}) {
         state.search = { query: '', running: false, result: null, error: '' };
         if (searchInput) searchInput.value = '';
         state.activeTag = trigger.dataset.tag || '';
+        renderTagFilter();
+        loadPages();
+        break;
+      case 'filter-kind':
+        state.search = { query: '', running: false, result: null, error: '' };
+        if (searchInput) searchInput.value = '';
+        state.activeKind = trigger.dataset.kind || '';
         renderTagFilter();
         loadPages();
         break;

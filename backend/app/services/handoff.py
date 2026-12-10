@@ -12,6 +12,8 @@ Design goals
 """
 from __future__ import annotations
 
+import csv
+import io
 import json
 import logging
 import re
@@ -24,6 +26,7 @@ from typing import Any
 import httpx
 
 from .. import db
+from . import intake
 
 logger = logging.getLogger("npu-assistant")
 
@@ -131,13 +134,16 @@ def detect_crisis(text: str) -> dict | None:
 
 
 def _ticket_no() -> str:
+    from . import campus_pack
+
+    prefix = campus_pack.ticket_prefix()
     day = datetime.now().strftime("%Y%m%d")
     row = db.query_one(
         "SELECT COUNT(*) AS n FROM handoff_requests WHERE ticket_no LIKE ?",
-        (f"NPU-{day}-%",),
+        (f"{prefix}-{day}-%",),
     )
     seq = int((row or {}).get("n") or 0) + 1
-    return f"NPU-{day}-{seq:04d}"
+    return f"{prefix}-{day}-{seq:04d}"
 
 
 def _conversation(conversation_id: str) -> dict:
@@ -157,12 +163,19 @@ def create_handoff(
     source: str = "student",
     priority: str = "normal",
     summary: str = "",
+    request_type: str = "consult",
+    structured_payload: dict[str, Any] | None = None,
 ) -> dict:
     """Create (or return the active) handoff ticket for a conversation."""
     conversation = _conversation(conversation_id)
     reason = str(reason or "other").strip()
     if reason not in HANDOFF_REASONS:
         raise ValueError("不支持的人工请求原因")
+    req_type = str(request_type or "consult").strip().lower()
+    if req_type not in intake.allowed_request_types():
+        raise ValueError("不支持的事务类型")
+    clean_payload = intake.normalize_payload(req_type, structured_payload)
+
     active = db.query_one(
         "SELECT * FROM handoff_requests WHERE conversation_id = ? "
         "AND status IN ('pending','claimed','replied') "
@@ -170,7 +183,10 @@ def create_handoff(
         (conversation_id,),
     )
     if active:
-        return _row_to_handoff(active, conversation)
+        active_type = str(active.get("request_type") or "consult")
+        if not clean_payload or active_type == req_type:
+            return _row_to_handoff(active, conversation)
+
     timestamp = db.now()
     summary = str(summary or note or "").strip()
     if not summary:
@@ -180,15 +196,59 @@ def create_handoff(
             (conversation_id,),
         )
         summary = str((last_user or {}).get("content") or "")[:200]
+    matched_titles = _recent_matched_titles(conversation_id)
+    precheck = intake.build_precheck(
+        request_type=req_type,
+        structured_payload=clean_payload,
+        summary=summary,
+        contact=contact,
+        matched_titles=matched_titles,
+    )
+    if source == "student" and reason in {"not_solved", "confirm"} and summary:
+        try:
+            from . import insights
+
+            insights.record_answer_signal(
+                message_id=message_id or "",
+                conversation_id=conversation_id,
+                channel=str(conversation.get("channel") or "web"),
+                question=summary,
+                retrieval={"handoff_escalated": True},
+                fallback=False,
+            )
+        except Exception:  # pragma: no cover - 隐性缺口记录失败不影响工单创建
+            logger.debug("记录转人工缺口信号失败（已忽略）", exc_info=True)
+    if active and clean_payload:
+        db.execute(
+            "UPDATE handoff_requests SET reason = ?, contact = CASE WHEN ? <> '' THEN ? ELSE contact END, "
+            "summary = ?, request_type = ?, structured_payload = ?, precheck_note = ?, oa_summary = ?, "
+            "updated_at = ? WHERE id = ?",
+            (
+                reason,
+                str(contact or "").strip()[:120],
+                str(contact or "").strip()[:120],
+                summary[:500],
+                req_type,
+                db.to_json(clean_payload),
+                precheck["precheck_note"][:500],
+                precheck["oa_summary"][:2000],
+                timestamp,
+                active["id"],
+            ),
+        )
+        updated = db.query_one("SELECT * FROM handoff_requests WHERE id = ?", (active["id"],))
+        return _row_to_handoff(updated or active, conversation)
+
     ticket_no = _ticket_no()
     ticket_token = secrets.token_urlsafe(18)
     for _ in range(6):
         try:
             db.execute(
                 "INSERT INTO handoff_requests(id, ticket_no, ticket_token, conversation_id, "
-                "message_id, channel, session_key, user_label, contact, reason, priority, "
-                "status, summary, source, created_at, updated_at) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
+                "message_id, channel, session_key, user_label, contact, reason, "
+                "request_type, structured_payload, precheck_note, oa_summary, "
+                "priority, status, summary, source, created_at, updated_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
                 (
                     db.new_id(),
                     ticket_no,
@@ -200,6 +260,10 @@ def create_handoff(
                     conversation.get("user_label"),
                     str(contact or "").strip()[:120],
                     reason,
+                    req_type,
+                    db.to_json(clean_payload),
+                    precheck["precheck_note"][:500],
+                    precheck["oa_summary"][:2000],
                     "urgent" if priority == "urgent" else "normal",
                     summary[:500],
                     source,
@@ -214,8 +278,30 @@ def create_handoff(
     return _row_to_handoff(row or {}, conversation)
 
 
+def _recent_matched_titles(conversation_id: str) -> list[str]:
+    rows = db.query(
+        "SELECT citations FROM messages WHERE conversation_id = ? AND role = 'assistant' "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 3",
+        (conversation_id,),
+    )
+    titles: list[str] = []
+    for row in rows:
+        cites = db.from_json(row.get("citations"), [])
+        if not isinstance(cites, list):
+            continue
+        for item in cites:
+            title = str((item or {}).get("page_title") or "").strip()
+            if title and title not in titles:
+                titles.append(title)
+    return titles[:5]
+
+
 def _row_to_handoff(row: dict, conversation: dict | None = None) -> dict:
     conversation = conversation or {}
+    req_type = str(row.get("request_type") or "consult").strip().lower()
+    structured = db.from_json(row.get("structured_payload"), {})
+    if not isinstance(structured, dict):
+        structured = {}
     return {
         "id": row.get("id"),
         "ticket_no": row.get("ticket_no") or "",
@@ -227,17 +313,77 @@ def _row_to_handoff(row: dict, conversation: dict | None = None) -> dict:
         "contact": row.get("contact") or "",
         "reason": row.get("reason") or "other",
         "reason_label": HANDOFF_REASONS.get(row.get("reason") or "", "其他"),
+        "request_type": req_type,
+        "request_type_label": intake.request_type_label(req_type),
+        "structured_payload": structured,
+        "precheck_note": row.get("precheck_note") or "",
+        "oa_summary": row.get("oa_summary") or "",
         "priority": row.get("priority") or "normal",
         "status": row.get("status") or "pending",
         "summary": row.get("summary") or "",
         "assignee_id": row.get("assignee_id"),
         "resolution": row.get("resolution") or "",
+        "distilled_page_id": row.get("distilled_page_id") or "",
         "source": row.get("source") or "student",
         "created_at": row.get("created_at"),
         "claimed_at": row.get("claimed_at"),
         "first_response_at": row.get("first_response_at"),
         "resolved_at": row.get("resolved_at"),
     }
+
+
+def export_handoffs_csv(*, status: str = "", request_type: str = "", days: int = 30) -> str:
+    """导出结构化工单台账（UTF-8 CSV，供助管/辅导员线下备案）。"""
+    where = ["created_at >= ?"]
+    params: list[Any] = [_days_ago(days)]
+    if status:
+        where.append("status = ?")
+        params.append(status)
+    if request_type:
+        where.append("request_type = ?")
+        params.append(request_type)
+    clause = " AND ".join(where)
+    rows = db.query(
+        f"SELECT * FROM handoff_requests WHERE {clause} ORDER BY created_at DESC LIMIT 1000",
+        params,
+    )
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(
+        [
+            "工单号",
+            "事务类型",
+            "状态",
+            "优先级",
+            "渠道",
+            "联系方式",
+            "诉求摘要",
+            "预检提示",
+            "结构化字段",
+            "处理结果",
+            "创建时间",
+            "解决时间",
+        ]
+    )
+    for row in rows:
+        item = _row_to_handoff(row)
+        writer.writerow(
+            [
+                item["ticket_no"],
+                item["request_type_label"],
+                item["status"],
+                item["priority"],
+                item["channel"],
+                item["contact"],
+                item["summary"],
+                item["precheck_note"],
+                db.to_json(item["structured_payload"]),
+                item["resolution"],
+                item["created_at"] or "",
+                item["resolved_at"] or "",
+            ]
+        )
+    return "\ufeff" + buf.getvalue()
 
 
 def student_ticket(ticket_no: str, token: str) -> dict:
@@ -368,6 +514,81 @@ def resolve_handoff(handoff_id: str, resolution: str = "") -> dict:
         (str(resolution or "").strip()[:1000], db.now(), db.now(), handoff_id),
     )
     return get_handoff(handoff_id)
+
+
+def distill_to_wiki(
+    handoff_id: str,
+    *,
+    title: str = "",
+    publish: bool = False,
+) -> dict:
+    """将辅导员已回复/解决的工单脱敏提炼为 Wiki 草稿词条（Batch B1）。"""
+    from . import wiki_builder
+
+    row = db.query_one("SELECT * FROM handoff_requests WHERE id = ?", (handoff_id,))
+    if not row:
+        raise ValueError("工单不存在")
+    existing_page_id = str(row.get("distilled_page_id") or "").strip()
+    if existing_page_id:
+        existing_page = db.get_wiki_page(existing_page_id)
+        if existing_page:
+            return {
+                "ok": True,
+                "already_distilled": True,
+                "page": {
+                    "id": existing_page["id"],
+                    "title": existing_page["title"],
+                    "status": existing_page["status"],
+                },
+            }
+
+    conversation_id = str(row.get("conversation_id") or "")
+    messages = (
+        db.query(
+            "SELECT role, content, navigation_method FROM messages "
+            "WHERE conversation_id = ? ORDER BY created_at ASC, rowid ASC LIMIT 100",
+            (conversation_id,),
+        )
+        if conversation_id
+        else []
+    )
+    user_questions = [
+        str(m.get("content") or "").strip()
+        for m in messages
+        if m.get("role") == "user" and str(m.get("content") or "").strip()
+    ]
+    staff_replies = [
+        str(m.get("content") or "").strip()
+        for m in messages
+        if m.get("role") == "assistant"
+        and str(m.get("navigation_method") or "") == "handoff"
+        and str(m.get("content") or "").strip()
+    ]
+    question = str(row.get("summary") or (user_questions[-1] if user_questions else "")).strip()
+    reply_parts = []
+    if staff_replies:
+        reply_parts.extend(staff_replies)
+    resolution = str(row.get("resolution") or "").strip()
+    if resolution and resolution not in {"服务台标记已解决"} and resolution not in reply_parts:
+        reply_parts.append(resolution)
+    answer_text = "\n\n".join(reply_parts).strip()
+    if not answer_text:
+        raise ValueError("该工单尚无辅导员回复或实质处理结果，请先回复后再沉淀")
+
+    ticket_no = str(row.get("ticket_no") or handoff_id)
+    page = wiki_builder.distill_qa_draft(
+        question=question or "校园常见咨询",
+        answer=answer_text,
+        source_label=f"服务台工单 {ticket_no}",
+        source_id=f"handoff:{ticket_no}",
+        title=title,
+        publish=publish,
+    )
+    db.execute(
+        "UPDATE handoff_requests SET distilled_page_id = ?, updated_at = ? WHERE id = ?",
+        (page["id"], db.now(), handoff_id),
+    )
+    return {"ok": True, "already_distilled": False, "page": page}
 
 
 # ---------------------------------------------------------------------------

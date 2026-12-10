@@ -29,14 +29,14 @@ from pathlib import Path
 from typing import Any
 
 from .. import config, db
-from . import llm, parsing, redaction, text_utils
+from . import campus_pack, llm, parsing, redaction, text_utils
 
 logger = logging.getLogger("npu-assistant")
 
 # ---------------------------------------------------------------------------
 # 提示词（编译 / 合并）
 # ---------------------------------------------------------------------------
-COMPILE_SYSTEM_PROMPT = """你是西北工业大学「校园 Wiki」的知识编辑。你的唯一任务是把给定的一小段校园文件原文，编译成 1–3 个结构化 Wiki 词条，供辅导员数字分身回答学生问题。
+COMPILE_SYSTEM_PROMPT = """你是{school_name}「校园 Wiki」的知识编辑。你的唯一任务是把给定的一小段校园文件原文，编译成 1–3 个结构化 Wiki 词条，供辅导员数字分身回答学生问题。
 
 硬性规则：
 1. 只能使用【原文】中明确出现的事实；数字、金额、时间、电话、地点必须保留原文写法，绝不推测或补全。
@@ -47,6 +47,9 @@ COMPILE_SYSTEM_PROMPT = """你是西北工业大学「校园 Wiki」的知识编
    - "summary": 一句话概述，≤160 字；
    - "tags": 标签数组（1–5 个，从「奖助学金、学籍、请假考勤、心理、就业、宿舍、档案、一卡通、校园生活」等主题中选）；
    - "body_md": 词条正文 Markdown（≤1800 字），按需使用「概述 / 申请条件 / 流程 / 材料 / 时间节点 / 注意事项」等小标题与列表；
+   - "page_kind": 词条形态，可选 "policy"（政策规定）、"guide"（办事指南）、"template"（表格/模板下载）、"contact"（部门/办公联系方式），默认 "policy"；
+   - "action_card": 可选结构化办事卡对象（原文明确提到才填，没有则留空或省略）：
+     {"applicable_to": "适用对象", "deadline_text": "时间/截止说明", "steps": ["步骤1", "步骤2"], "checklist": ["材料1", "材料2"], "location": "办理地点", "office_hours": "办公时间", "phone": "联系电话", "portal_url": "官方办理网址"}；
    - "source_section": 该词条来源的章节标题，必须从【可用章节】中原样选择；
    - "source_quote": 从【原文】中逐字摘录的最有代表性的一句话或一段（≤160 字，必须连续出现在原文中）；
    - "related_titles": 相关词条标题数组（0–4 个，可为空）。
@@ -204,6 +207,7 @@ def _page_dict(row: dict | None) -> dict | None:
         return None
     aliases = db.from_json(row.get("aliases"), [])
     tags = db.from_json(row.get("tags"), [])
+    action_card = db.from_json(row.get("action_card"), {})
     return {
         "id": row["id"],
         "slug": row["slug"],
@@ -215,9 +219,76 @@ def _page_dict(row: dict | None) -> dict | None:
         "status": row.get("status") or "ready",
         "version": int(row.get("version") or 1),
         "source_count": int(row.get("source_count") or 0),
+        "page_kind": row.get("page_kind") or "policy",
+        "action_card": action_card if isinstance(action_card, dict) else {},
         "created_at": row.get("created_at"),
         "updated_at": row.get("updated_at"),
     }
+
+
+ALLOWED_PAGE_KINDS = {"policy", "guide", "template", "contact"}
+
+
+def normalize_page_kind(value: Any) -> str:
+    kind = str(value or "policy").strip().lower()
+    return kind if kind in ALLOWED_PAGE_KINDS else "policy"
+
+
+def _safe_card_url(value: Any) -> str:
+    text = re.sub(r"[\s\x00-\x1f\x7f]+", "", str(value or "")).strip()
+    if not text:
+        return ""
+    lowered = text.lower()
+    if lowered.startswith(("http://", "https://")):
+        return text[:300]
+    if lowered.startswith("/") and not lowered.startswith("//"):
+        return text[:300]
+    return ""
+
+
+def normalize_action_card(raw: Any) -> dict[str, Any]:
+    """校验并清洗结构化办事卡字段，防止恶意 URL 或超长噪声。"""
+    if not isinstance(raw, dict):
+        return {}
+    card: dict[str, Any] = {}
+    for key, limit in (
+        ("applicable_to", 80),
+        ("deadline_text", 80),
+        ("location", 120),
+        ("office_hours", 80),
+        ("phone", 80),
+    ):
+        val = re.sub(r"\s+", " ", str(raw.get(key) or "")).strip()[:limit]
+        if val:
+            card[key] = val
+    portal_url = _safe_card_url(raw.get("portal_url"))
+    if portal_url:
+        card["portal_url"] = portal_url
+    steps = _string_list(raw.get("steps"), 8, 120)
+    if steps:
+        card["steps"] = steps
+    checklist = _string_list(raw.get("checklist"), 10, 100)
+    if checklist:
+        card["checklist"] = checklist
+    return card
+
+
+def _merge_action_cards(existing: Any, incoming: Any) -> dict[str, Any]:
+    base = normalize_action_card(existing)
+    added = normalize_action_card(incoming)
+    if not added:
+        return base
+    if not base:
+        return added
+    merged = dict(base)
+    for key in ("applicable_to", "deadline_text", "location", "office_hours", "phone", "portal_url"):
+        if not merged.get(key) and added.get(key):
+            merged[key] = added[key]
+    for list_key, limit in (("steps", 8), ("checklist", 10)):
+        combined = _unique(list(merged.get(list_key) or []) + list(added.get(list_key) or []))[:limit]
+        if combined:
+            merged[list_key] = combined
+    return merged
 
 
 # ---------------------------------------------------------------------------
@@ -534,6 +605,8 @@ def normalize_entry(raw: Any, unit: dict, doc_row: dict) -> dict | None:
         "summary": summary,
         "tags": tags,
         "body_md": body_md,
+        "page_kind": normalize_page_kind(raw.get("page_kind")),
+        "action_card": normalize_action_card(raw.get("action_card")),
         "source_section": section,
         "source_quote": quote,
         "related_titles": _string_list(raw.get("related_titles"), 5, 40),
@@ -630,7 +703,8 @@ def _insert_page(entry: dict, doc_row: dict, unit: dict) -> dict | None:
     page_id = db.new_id()
     db.execute(
         "INSERT INTO wiki_pages(id, slug, title, summary, body_md, aliases, tags, status, "
-        "version, source_count, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)",
+        "version, source_count, page_kind, action_card, created_at, updated_at) "
+        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?)",
         (
             page_id,
             slug,
@@ -640,6 +714,8 @@ def _insert_page(entry: dict, doc_row: dict, unit: dict) -> dict | None:
             db.to_json(entry["aliases"]),
             db.to_json(entry["tags"]),
             entry["status"],
+            normalize_page_kind(entry.get("page_kind")),
+            db.to_json(normalize_action_card(entry.get("action_card"))),
             timestamp,
             timestamp,
         ),
@@ -709,15 +785,21 @@ def _merge_page(existing: dict, entry: dict, doc_row: dict) -> dict | None:
     aliases = _unique(aliases + entry["aliases"])[:10]
     tags = _unique(tags + entry["tags"])[:10]
     new_status = "ready" if existing["status"] == "ready" or entry["status"] == "ready" else "needs_review"
+    existing_kind = normalize_page_kind(existing.get("page_kind"))
+    incoming_kind = normalize_page_kind(entry.get("page_kind"))
+    page_kind = existing_kind if existing_kind != "policy" else incoming_kind
+    action_card = _merge_action_cards(existing.get("action_card"), entry.get("action_card"))
     db.execute(
         "UPDATE wiki_pages SET summary = ?, body_md = ?, aliases = ?, tags = ?, status = ?, "
-        "version = version + 1, updated_at = ? WHERE id = ?",
+        "page_kind = ?, action_card = ?, version = version + 1, updated_at = ? WHERE id = ?",
         (
             summary,
             body_md,
             db.to_json(aliases),
             db.to_json(tags),
             new_status,
+            page_kind,
+            db.to_json(action_card),
             db.now(),
             existing["id"],
         ),
@@ -1024,7 +1106,7 @@ def _compile_unit(unit: dict, doc_title: str, doc_row: dict) -> tuple[list[dict]
     if not isinstance(doc_tags, list):
         doc_tags = []
     messages = [
-        {"role": "system", "content": COMPILE_SYSTEM_PROMPT},
+        {"role": "system", "content": COMPILE_SYSTEM_PROMPT.replace("{school_name}", campus_pack.school_name())},
         {
             "role": "user",
             "content": COMPILE_USER_TEMPLATE.format(
@@ -1659,6 +1741,251 @@ def _import_seed_payload(payload: dict) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# Batch B: 日常经验沉淀（微知识 / 别名补充 / 工单问答提炼）
+# ---------------------------------------------------------------------------
+def _unique_slug(title: str) -> str:
+    base = text_utils.slugify(title)
+    if not db.get_wiki_page_by_slug(base):
+        return base
+    for seq in range(2, 50):
+        candidate = f"{base}-{seq}"
+        if not db.get_wiki_page_by_slug(candidate):
+            return candidate
+    return f"{base}-{db.new_id()[:6]}"
+
+
+def _extract_inline_expiry(text: str) -> str:
+    """尝试从口头通知里识别明确的失效日期（如“有效期至 2026-12-20”）。"""
+    match = re.search(
+        r"(?:有效期(?:至|到)?|截止(?:至|到)?|截至)\s*(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})",
+        text or "",
+    )
+    if not match:
+        return ""
+    try:
+        from datetime import date as _date
+
+        return _date(int(match.group(1)), int(match.group(2)), int(match.group(3))).isoformat()
+    except ValueError:
+        return ""
+
+
+def _infer_micro_title(text: str) -> str:
+    clean = re.sub(r"\s+", " ", str(text or "")).strip()
+    colon = re.split(r"[:：]", clean, maxsplit=1)
+    if len(colon) == 2 and 2 <= len(colon[0].strip()) <= 24:
+        return colon[0].strip().strip("《》\"'")
+    first_sentence = re.split(r"[。！？!?\n]", clean, maxsplit=1)[0].strip()
+    candidate = (first_sentence or clean).strip("《》\"'")
+    return (candidate[:24].rstrip("，,、 ") or "辅导员临时通知")
+
+
+def upsert_micro_note(
+    content: str,
+    *,
+    title: str = "",
+    expires_at: str = "",
+    tags: list[str] | None = None,
+    source_channel: str = "agent",
+    author: str = "admin",
+) -> dict:
+    """将管理员/辅导员一句口头通知或勘误直接写入可问答词条（Batch B2）。"""
+    raw = str(content or "").strip()
+    if len(raw) < 4:
+        raise ValueError("微知识内容过短，请补充具体信息")
+    if redaction.is_list_document(title or raw[:20], raw):
+        raise ValueError("疑似包含学生名单或成绩敏感信息，已拦截")
+
+    safe_body = redaction.redact_text(raw)
+    clean_title = re.sub(r"\s+", " ", str(title or "")).strip().strip("《》\"'")[:60]
+    if not clean_title:
+        clean_title = _infer_micro_title(safe_body)
+
+    expiry = str(expires_at or "").strip() or _extract_inline_expiry(safe_body)
+    if expiry:
+        from . import freshness
+
+        parsed_exp = freshness.parse_date(expiry)
+        if not parsed_exp:
+            raise ValueError("expires_at 必须是 YYYY-MM-DD 格式")
+        expiry = parsed_exp.isoformat()
+
+    from datetime import date as _date
+
+    today_str = _date.today().isoformat()
+    clean_tags = _string_list(tags or ["临时通知"], 6, 20) or ["临时通知"]
+    slug = text_utils.slugify(clean_title)
+    existing = db.get_wiki_page_by_slug(slug)
+    timestamp = db.now()
+
+    if existing:
+        existing_tags = db.from_json(existing.get("tags"), [])
+        merged_tags = _unique(list(existing_tags if isinstance(existing_tags, list) else []) + clean_tags)[:8]
+        addition = f"\n\n## 补充与勘误（{today_str}）\n{safe_body}"
+        new_body = _truncate(f"{(existing.get('body_md') or '').strip()}{addition}".strip(), config.WIKI_PAGE_BODY_MAX_CHARS)
+        new_summary = existing.get("summary") or _first_chars(safe_body, config.WIKI_SUMMARY_MAX_CHARS)
+        db.execute(
+            "UPDATE wiki_pages SET summary = ?, body_md = ?, tags = ?, status = 'ready', "
+            "expires_at = CASE WHEN ? <> '' THEN ? ELSE expires_at END, "
+            "verified_at = ?, verified_by = ?, version = version + 1, updated_at = ? WHERE id = ?",
+            (
+                new_summary,
+                new_body,
+                db.to_json(merged_tags),
+                expiry,
+                expiry,
+                today_str,
+                author[:60],
+                timestamp,
+                existing["id"],
+            ),
+        )
+        page_id = existing["id"]
+        created = False
+    else:
+        page_id = db.new_id()
+        db.execute(
+            "INSERT INTO wiki_pages(id, slug, title, summary, body_md, aliases, tags, status, "
+            "version, source_count, doc_type, page_kind, action_card, published_at, effective_at, "
+            "expires_at, verified_at, verified_by, academic_year, created_at, updated_at) "
+            "VALUES(?, ?, ?, ?, ?, '[]', ?, 'ready', 1, 0, 'notice', 'policy', '{}', ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                page_id,
+                slug,
+                clean_title,
+                _first_chars(safe_body, config.WIKI_SUMMARY_MAX_CHARS),
+                _truncate(safe_body, config.WIKI_PAGE_BODY_MAX_CHARS),
+                db.to_json(clean_tags),
+                today_str,
+                today_str,
+                expiry,
+                today_str,
+                author[:60],
+                config.current_academic_year(),
+                timestamp,
+                timestamp,
+            ),
+        )
+        created = True
+
+    source_doc = {
+        "id": f"micro:{source_channel}",
+        "title": f"辅导员口头补充（{today_str}）",
+        "filename": f"微知识/{source_channel}",
+    }
+    _add_source(page_id, source_doc, "辅导员补充", safe_body[:120])
+    page = _page_dict(db.get_wiki_page(page_id)) or {"id": page_id, "title": clean_title}
+    page["created"] = created
+    page["expires_at"] = expiry
+    return page
+
+
+def add_page_aliases(page_id: str, aliases: list[str]) -> dict:
+    """为既有词条追加去重别名，修复口语/缩写未命中问题（Batch B3）。"""
+    row = db.get_wiki_page(page_id)
+    if not row:
+        raise ValueError("Wiki 词条不存在")
+    existing = db.from_json(row.get("aliases"), [])
+    if not isinstance(existing, list):
+        existing = []
+    incoming = _string_list(aliases, 8, 30)
+    if not incoming:
+        raise ValueError("请提供至少一个有效别名")
+    merged = _unique([str(item) for item in existing] + incoming)[:12]
+    db.execute(
+        "UPDATE wiki_pages SET aliases = ?, version = version + 1, updated_at = ? WHERE id = ?",
+        (db.to_json(merged), db.now(), page_id),
+    )
+    return _page_dict(db.get_wiki_page(page_id)) or {"id": page_id, "aliases": merged}
+
+
+DISTILL_SYSTEM_PROMPT = """你是校园 Wiki 知识编辑。请把脱敏后的「学生咨询 + 辅导员回复」提炼为一条可复用的 FAQ 词条。
+要求：
+1. 只能基于提供的对话事实，绝不编造；去掉任何具体个人痕迹。
+2. 只输出一个 JSON 对象（不要代码块）：
+   {"title": "2–28字问题标题", "summary": "≤140字概述", "body_md": "清晰Markdown解答", "aliases": ["口语问法"], "tags": ["主题标签"]}"""
+
+
+def distill_qa_draft(
+    *,
+    question: str,
+    answer: str,
+    source_label: str = "服务台工单",
+    source_id: str = "",
+    title: str = "",
+    publish: bool = False,
+) -> dict:
+    """把工单问答脱敏提炼为 Wiki 草稿词条（Batch B1）。"""
+    safe_q = redaction.redact_text(str(question or "").strip())
+    safe_a = redaction.redact_text(str(answer or "").strip())
+    if not safe_a:
+        raise ValueError("回复内容为空，无法沉淀词条")
+
+    draft: dict[str, Any] | None = None
+    if can_compile()[0]:
+        user_msg = f"【学生问题】\n{safe_q}\n\n【辅导员回复】\n{safe_a}\n\n请输出 JSON 对象。"
+        data, _err, _fatal = _call_json(
+            [{"role": "system", "content": DISTILL_SYSTEM_PROMPT}, {"role": "user", "content": user_msg}],
+            dict,
+            max_tokens=900,
+            error_prefix="提炼工单词条",
+        )
+        if isinstance(data, dict) and str(data.get("body_md") or "").strip():
+            draft = data
+
+    clean_title = re.sub(r"\s+", " ", str(title or (draft or {}).get("title") or "")).strip().strip("《》\"'")[:60]
+    if len(clean_title) < 2:
+        clean_title = _infer_micro_title(safe_q or safe_a)
+    summary = _truncate(
+        re.sub(r"\s+", " ", str((draft or {}).get("summary") or "")).strip() or _first_chars(safe_a, config.WIKI_SUMMARY_MAX_CHARS),
+        config.WIKI_SUMMARY_MAX_CHARS,
+    )
+    body_md = _truncate(
+        str((draft or {}).get("body_md") or "").strip() or f"## 常见问题\n{safe_q}\n\n## 辅导员解答\n{safe_a}",
+        config.WIKI_PAGE_BODY_MAX_CHARS,
+    )
+    aliases = _string_list((draft or {}).get("aliases") or ([safe_q[:28]] if safe_q and len(safe_q) <= 28 else []), 6, 30)
+    tags = _string_list((draft or {}).get("tags") or ["常见问答"], 6, 20) or ["常见问答"]
+
+    from datetime import date as _date
+
+    today_str = _date.today().isoformat()
+    status = "ready" if publish else "needs_review"
+    slug = _unique_slug(clean_title)
+    page_id = db.new_id()
+    timestamp = db.now()
+    db.execute(
+        "INSERT INTO wiki_pages(id, slug, title, summary, body_md, aliases, tags, status, "
+        "version, source_count, doc_type, page_kind, action_card, published_at, effective_at, "
+        "verified_at, academic_year, created_at, updated_at) "
+        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 'faq', 'policy', '{}', ?, ?, ?, ?, ?, ?)",
+        (
+            page_id,
+            slug,
+            clean_title,
+            summary,
+            body_md,
+            db.to_json(aliases),
+            db.to_json(tags),
+            status,
+            today_str,
+            today_str,
+            today_str,
+            config.current_academic_year(),
+            timestamp,
+            timestamp,
+        ),
+    )
+    source_doc = {
+        "id": source_id or f"handoff:{page_id[:8]}",
+        "title": source_label,
+        "filename": source_label,
+    }
+    _add_source(page_id, source_doc, "工单沉淀", _first_chars(safe_q or safe_a, 120))
+    return _page_dict(db.get_wiki_page(page_id)) or {"id": page_id, "title": clean_title, "status": status}
+
+
 __all__ = [
     "can_compile",
     "build_units",
@@ -1671,4 +1998,7 @@ __all__ = [
     "export_seed_wiki",
     "start_build",
     "finish_build",
+    "upsert_micro_note",
+    "add_page_aliases",
+    "distill_qa_draft",
 ]

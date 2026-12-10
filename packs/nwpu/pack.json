@@ -1,0 +1,12 @@
+{
+  "id": "nwpu",
+  "school_name": "西北工业大学",
+  "short_name": "西工大",
+  "ticket_prefix": "NPU",
+  "assistant_name": "小南",
+  "default_department": "集成电路学院",
+  "campuses": ["友谊校区", "长安校区"],
+  "official_email_domains": ["nwpu.edu.cn"],
+  "official_phone_prefixes": ["029-"],
+  "remote_source_ids": ["nwpu-ic", "nwpu-www", "wechat-ic"]
+}

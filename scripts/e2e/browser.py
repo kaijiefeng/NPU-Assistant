@@ -409,6 +409,9 @@ class Browser:
     async def body_html(self) -> str:
         return await self.evaluate("document.documentElement ? document.documentElement.outerHTML : ''") or ""
 
+    def clear_events(self) -> None:
+        self.events.clear()
+
     def console_errors(self) -> list[str]:
         errors: list[str] = []
         for event in self.events:

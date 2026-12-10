@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ELI5 技术设计报告 · 管理助手、自动化运维与多渠道机器人</title>
+<style>
+  :root {
+    --bg: #f5f7fb; --card: #ffffff; --ink: #0f172a; --ink-2: #334155; --muted: #64748b; --line: #e2e8f0;
+    --blue: #1d4ed8; --blue-soft: #eff6ff; --green: #0f766e; --green-soft: #f0fdfa;
+    --amber: #b45309; --amber-soft: #fffbeb; --violet: #6d28d9; --violet-soft: #f5f3ff;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: var(--sans); color: var(--ink); background: var(--bg); line-height: 1.7; }
+  .topbar { position: sticky; top: 0; z-index: 20; background: rgba(255,255,255,0.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 0 24px; }
+  .topbar-inner { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 58px; flex-wrap: wrap; }
+  .brand { font-weight: 700; font-size: 15px; color: var(--ink); text-decoration: none; display: flex; align-items: center; gap: 10px; }
+  .brand-badge { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: linear-gradient(135deg, #6d28d9, #1d4ed8); color: #fff; font-weight: 800; font-size: 14px; }
+  .nav-links { display: flex; gap: 12px; flex-wrap: wrap; }
+  .nav-links a { color: var(--ink-2); text-decoration: none; font-size: 13px; font-weight: 500; padding: 6px 10px; border-radius: 8px; }
+  .nav-links a:hover { background: var(--blue-soft); color: var(--blue); }
+  .hero { background: linear-gradient(135deg, #1e1b4b 0%, #4c1d95 52%, #1d4ed8 100%); color: #fff; padding: 48px 0 42px; }
+  .eyebrow { display: inline-block; padding: 4px 12px; border-radius: 999px; background: rgba(255,255,255,0.14); font-size: 12px; margin-bottom: 12px; }
+  .hero h1 { margin: 0 0 10px; font-size: clamp(26px, 4vw, 36px); line-height: 1.25; }
+  .hero p.lead { margin: 0; max-width: 780px; color: #e0e7ff; font-size: 15.5px; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin-top: 24px; }
+  .kpi { background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.18); border-radius: 14px; padding: 14px 16px; }
+  .kpi strong { display: block; font-size: 22px; }
+  .kpi span { font-size: 12.5px; color: #cbd5e1; }
+  main { padding: 32px 0 60px; }
+  section.block { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 28px; margin-bottom: 24px; box-shadow: 0 4px 18px rgba(15,23,42,0.04); }
+  .sec-tag { display: inline-block; font-size: 11.5px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: var(--violet-soft); color: var(--violet); margin-bottom: 8px; }
+  .sec-tag.blue { background: var(--blue-soft); color: var(--blue); }
+  .sec-tag.green { background: var(--green-soft); color: var(--green); }
+  h2 { margin: 0 0 10px; font-size: 21px; }
+  h3 { margin: 20px 0 8px; font-size: 16px; }
+  p { margin: 0 0 12px; color: var(--ink-2); }
+  .eli5-box { background: #faf8ff; border-left: 4px solid var(--violet); border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 14px 0 18px; }
+  .eli5-box.blue { border-left-color: var(--blue); background: #f8fafc; }
+  .eli5-box.green { border-left-color: var(--green); background: #f3fbf9; }
+  .eli5-title { font-weight: 700; color: var(--ink); margin-bottom: 4px; font-size: 14px; }
+  .diagram-card { border: 1px solid var(--line); border-radius: 14px; background: #fcfdff; padding: 16px; margin: 16px 0 20px; overflow-x: auto; }
+  .diagram-caption { font-size: 12.5px; color: var(--muted); text-align: center; margin-top: 8px; }
+  svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+  code { font-family: var(--mono); font-size: 12.5px; background: #f1f5f9; padding: 2px 6px; border-radius: 6px; color: #0f172a; }
+  ul { margin: 6px 0 12px; padding-left: 20px; color: var(--ink-2); }
+  li { margin-bottom: 5px; }
+  footer { text-align: center; color: var(--muted); font-size: 12.5px; padding: 12px 0 36px; }
+</style>
+</head>
+<body>
+<nav class="topbar">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="#top"><span class="brand-badge">A</span><span>ELI5 · 管理助手、运维与多渠道机器人</span></a>
+    <div class="nav-links">
+      <a href="#agent">管理助手（47 工具）</a>
+      <a href="#ops">ops_agent 自动修 Bug</a>
+      <a href="#bots">QQ / 微信机器人</a>
+      <a href="campus-agent-evolution.html">← 演进报告</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <span class="eyebrow">设计文档 · ELI5（Agent 运行时 + 渠道架构）</span>
+    <h1>把 47 个后台操作装进一句话，<br />还能定时巡检、隔离修 Bug、在 QQ/微信里喂料</h1>
+    <p class="lead">
+      解释右侧常驻「管理助手」为什么能稳跑 200 轮工具调用、<code>ops_agent</code> 怎么在不弄脏主代码的前提下自己改代码跑测试，以及 QQ/微信机器人如何复用同一套问答大脑。
+    </p>
+    <div class="kpi-grid">
+      <div class="kpi"><strong>47 工具</strong><span>权限=登录角色，高危必确认</span></div>
+      <div class="kpi"><strong>200K / 180K</strong><span>token 窗口与自动压缩纪要</span></div>
+      <div class="kpi"><strong>60s Tick</strong><span>定时订阅/缺口/Prompt 调度</span></div>
+      <div class="kpi"><strong>零公网 QQ</strong><span>主动连官方 WebSocket 网关</span></div>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="block" id="agent">
+    <span class="sec-tag">1 · 管理助手（agent_chat + agent_tools）</span>
+    <h2>为什么管理助手能连续干 200 轮活还不炸掉？</h2>
+    <div class="eli5-box">
+      <div class="eli5-title">🧒 ELI5 类比：戴着安全帽的“全能副店长”</div>
+      <p style="margin:0">
+        辅导员不需要记住哪个按钮在几级菜单里，只需要对副店长说“帮我扫一下 <code>scan/</code> 目录里的新文件，顺便给第一条缺口找找资料”。
+        副店长拿到了一串 47 把钥匙（工具），但有三条铁律：<strong>① 你是什么官，他只能用什么钥匙</strong>（权限等同登录角色）；<strong>② 拿重锤砸墙前必须举手问你</strong>（删文档/全量重建需 <code>confirm=true</code>）；<strong>③ 笔记写满 18 万字就自动总结成前情提要</strong>，保证聊很久也不失忆！
+      </p>
+    </div>
+
+    <div class="diagram-card">
+      <svg viewBox="0 0 960 190" width="960" height="190" xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">
+        <defs>
+          <marker id="arrA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#6d28d9" />
+          </marker>
+        </defs>
+        <rect x="14" y="34" width="155" height="90" rx="10" fill="#f5f3ff" stroke="#c4b5fd"/>
+        <text x="91" y="60" text-anchor="middle" font-size="12" font-weight="700" fill="#5b21b6">SSE 对话入口</text>
+        <text x="91" y="80" text-anchor="middle" font-size="11" fill="#475569">agent_sessions 落库</text>
+        <text x="91" y="98" text-anchor="middle" font-size="10.5" fill="#64748b">忽略客户端伪造历史</text>
+
+        <rect x="200" y="34" width="175" height="90" rx="10" fill="#fff" stroke="#c4b5fd"/>
+        <text x="287" y="60" text-anchor="middle" font-size="12" font-weight="700">agent_context.py</text>
+        <text x="287" y="80" text-anchor="middle" font-size="11" fill="#475569">tiktoken 估算 200K 窗</text>
+        <text x="287" y="98" text-anchor="middle" font-size="10.5" fill="#64748b">≥180K 压旧史到 120K</text>
+
+        <rect x="405" y="20" width="215" height="118" rx="10" fill="#eff6ff" stroke="#93c5fd"/>
+        <text x="512" y="44" text-anchor="middle" font-size="12" font-weight="700" fill="#1e40af">agent_chat 循环（≤200轮）</text>
+        <text x="512" y="66" text-anchor="middle" font-size="11" fill="#334155">• 强制 JSON 输出 + DSML 兼容</text>
+        <text x="512" y="84" text-anchor="middle" font-size="11" fill="#334155">• 空正文自动重试（不计熔断）</text>
+        <text x="512" y="102" text-anchor="middle" font-size="11" fill="#334155">• 参数别名纠偏 + 重复调用保护</text>
+        <text x="512" y="120" text-anchor="middle" font-size="11" fill="#334155">• 屏蔽 ds_safety 等内部噪声</text>
+
+        <rect x="650" y="34" width="145" height="90" rx="10" fill="#fffbeb" stroke="#fcd34d"/>
+        <text x="722" y="60" text-anchor="middle" font-size="12" font-weight="700" fill="#92400e">确认门 &amp; 审计</text>
+        <text x="722" y="80" text-anchor="middle" font-size="11" fill="#475569">dangerous→need_confirm</text>
+        <text x="722" y="98" text-anchor="middle" font-size="10.5" fill="#64748b">写操作全记 audit_log</text>
+
+        <rect x="824" y="34" width="122" height="90" rx="10" fill="#f0fdfa" stroke="#5eead4"/>
+        <text x="885" y="60" text-anchor="middle" font-size="12" font-weight="700" fill="#115e59">工具执行 / Jobs</text>
+        <text x="885" y="80" text-anchor="middle" font-size="11" fill="#475569">长活进 jobs 队列</text>
+        <text x="885" y="98" text-anchor="middle" font-size="10.5" fill="#64748b">结果裁剪脱敏回灌</text>
+
+        <line x1="169" y1="79" x2="198" y2="79" stroke="#6d28d9" stroke-width="1.5" marker-end="url(#arrA)"/>
+        <line x1="375" y1="79" x2="403" y2="79" stroke="#6d28d9" stroke-width="1.5" marker-end="url(#arrA)"/>
+        <line x1="620" y1="79" x2="648" y2="79" stroke="#6d28d9" stroke-width="1.5" marker-end="url(#arrA)"/>
+        <line x1="795" y1="79" x2="822" y2="79" stroke="#6d28d9" stroke-width="1.5" marker-end="url(#arrA)"/>
+        <path d="M 885 124 L 885 162 L 512 162 L 512 140" fill="none" stroke="#6d28d9" stroke-width="1.4" stroke-dasharray="5,4" marker-end="url(#arrA)"/>
+      </svg>
+      <div class="diagram-caption">图 1：管理助手（Agent Panel）上下文管理、协议纠偏与确认门执行闭环</div>
+    </div>
+
+    <h3>关键技术实现细节</h3>
+    <ul>
+      <li><strong>协议自愈（<code>agent_protocol.py</code> + <code>agent_reply.py</code>）</strong>：不依赖模型厂商原生 function calling，直接用统一的 JSON 工具协议并兼容单个 DSML 调用；遇到“工具调用后附带预先编造的 reply”时只执行工具、抛弃未执行回复；遇到残缺协议自动纠偏最多 2 次。</li>
+      <li><strong>定时调度器（<code>scheduler.py</code>）</strong>：60 秒单线程 tick 扫描 <code>agent_schedules</code> 表，用 <code>UPDATE ... WHERE next_run_at=?</code> 的原子 <code>rowcount</code> 抢占避免重复补跑；支持 <code>subscription_check_all</code>、<code>gap_suggest_all</code> 与 <code>agent_prompt</code>（以系统超管身份自动跑一轮助手并写站内告警）。</li>
+    </ul>
+  </section>
+
+  <section class="block" id="ops">
+    <span class="sec-tag blue">2 · 运维 Agent（ops_agent.py）</span>
+    <h2>粘贴一条报错，怎么做到安全修代码还不弄坏主目录？</h2>
+    <div class="eli5-box blue">
+      <div class="eli5-title">🧒 ELI5 类比：在“临时搭建的施工棚”里修车并路试</div>
+      <p style="margin:0">
+        超管把一段报错贴给助手后，系统不会直接动正在运行的源码：它先查日志和源码写出诊断书和施工方案（<code>planned</code>），<strong>等超管点头批准</strong>后，用 <code>git worktree</code> 在 <code>.worktrees/&lt;task_id&gt;</code> 克隆出一个独立“施工棚”，在棚里改文件、跑全套 <code>pytest</code> 路试。测试全绿才推分支 / 提 PR 并拆棚；万一修挂了，施工棚原封不动留给人工接管！
+      </p>
+    </div>
+    <ul>
+      <li><strong>四道硬安全锁</strong>：① 仅 <code>ops:manage</code>（超级管理员）可创建和批准；② <code>subprocess</code> 严格白名单（仅限 <code>git</code> / <code>pytest</code> / <code>gh</code>）；③ 模型给出的修改路径必须在工作树内部，禁止路径穿越；④ <code>ops_task_approve</code> 在管理助手中也标为 <code>dangerous</code>，必须经过二次确认门。</li>
+    </ul>
+  </section>
+
+  <section class="block" id="bots">
+    <span class="sec-tag green">3 · 多渠道机器人（QQ 官方 + 微信公众号）</span>
+    <h2>不用公网 IP 也能挂 QQ 机器人？群里发链接怎么变词条？</h2>
+    <div class="eli5-box green">
+      <div class="eli5-title">🧒 ELI5 类比：同一颗大脑 + 三扇不同形状的传话窗</div>
+      <p style="margin:0">
+        Web 网页、QQ 官方机器人、微信公众号，底层全部接入 <code>bot_pipeline.handle_incoming()</code> 再调用同一颗 <code>counselor.answer()</code> 大脑。QQ 官方渠道更省心：由我们的服务主动用 WebSocket 连上腾讯网关（<code>qq_gateway.py</code>），所以辅导员笔记本放办公室没公网 IP 也能收发消息！
+      </p>
+    </div>
+    <ul>
+      <li><strong>管理员特权指令分流</strong>（<code>bot_pipeline.py</code>）：只有发送者 ID 命中通道配置的 <code>admin_user_ids</code> 时，才识别 URL 自动抓网页入库、<code>#入库</code>、<code>#记住</code>、<code>#勘误</code>、<code>#状态</code>；普通学生发链接依然走正常问答，绝不让陌生人往知识库里乱塞网页。</li>
+      <li><strong>5 秒超时 &amp; 链接保底</strong>：微信公众号规定 5 秒内必须回包，因此公众号收到链接后转由后台线程 <code>_start_wechat_import</code> 异步收录，先秒回提示；问答末尾由 <code>file_links.py</code> 自动拼接文件下载/原文链接，且 QQ 渠道会先裁剪正文保证末尾链接不被 1800 字平台截断吃掉。</li>
+    </ul>
+  </section>
+</main>
+
+<footer>NPU-Assistant · ELI5 设计文档 · <code>docs/eli5/admin-agent-and-ops.html</code></footer>
+</body>
+</html>

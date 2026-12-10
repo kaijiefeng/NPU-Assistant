@@ -25,9 +25,11 @@ from typing import Any
 
 from .. import config, db
 from . import (
+    campus_pack,
     freshness,
     handoff as handoff_service,
     insights,
+    intake,
     llm,
     privacy,
     remote_search,
@@ -218,16 +220,39 @@ def _history(conversation_id: str) -> list[dict[str, str]]:
 # ---------------------------------------------------------------------------
 # 提示词
 # ---------------------------------------------------------------------------
-def _system_prompt(settings: dict[str, Any], context: str) -> str:
+def _system_prompt(
+    settings: dict[str, Any],
+    context: str,
+    student_profile: dict[str, str] | None = None,
+) -> str:
     base = str(settings.get("system_prompt") or config.DEFAULT_SYSTEM_PROMPT).strip()
+    school = campus_pack.school_name()
+    if school and "西北工业大学" in base and school != "西北工业大学":
+        base = base.replace("西北工业大学（NPU）", school).replace("西北工业大学", school)
     today = date.today().isoformat()
     academic_year = freshness.configured_academic_year()
     time_hint = (
-        f"当前日期：{today}；当前学年：{academic_year}；时区：Asia/Shanghai。"
+        f"当前学校：{school}；当前日期：{today}；当前学年：{academic_year}；时区：Asia/Shanghai。"
         "判断“今年/明年/本学期/最近”时，必须以该日期和学年为准；"
         "如果词条标注的适用学年或有效期与当前不一致，要明确提醒学生以最新通知为准。"
     )
     parts = [time_hint, base]
+    if student_profile:
+        profile_items = [
+            f"{k}={v}"
+            for k, v in (
+                ("培养层次", student_profile.get("degree", "")),
+                ("校区", student_profile.get("campus", "")),
+                ("年级", student_profile.get("grade", "")),
+                ("学院", student_profile.get("college", "")),
+            )
+            if v
+        ]
+        if profile_items:
+            parts.append(
+                "【提问学生背景】" + "，".join(profile_items)
+                + "。请优先按该背景对应的规则回答；若词条明确仅适用其他群体，请提醒学生注意区分。"
+            )
     if context:
         parts.append(
             "下面是本次从校园 Wiki 中选中的【Wiki 词条】，编号即引用编号。"
@@ -477,6 +502,7 @@ def _answer_from_pages(
     settings: dict[str, Any],
     history: list[dict[str, str]],
     on_delta=None,
+    student_profile: dict[str, str] | None = None,
 ) -> tuple[str, list[dict], bool, str, str]:
     """基于选中的 Wiki 词条生成回答。
 
@@ -485,7 +511,7 @@ def _answer_from_pages(
     """
     context = wiki_nav.build_context(pages, max_chars=settings["answer_max_chars"])
     messages: list[dict] = [
-        {"role": "system", "content": _system_prompt(settings, context)}
+        {"role": "system", "content": _system_prompt(settings, context, student_profile)}
     ]
     messages.extend(history)
     messages.append({"role": "user", "content": question})
@@ -579,8 +605,9 @@ def _remote_query_variants(question: str) -> list[str]:
     for key, term in mappings:
         if key in text and term not in variants:
             variants.append(term)
-    if "集成电路" in text:
-        variants.append("集成电路学院 " + text[:12])
+    dept = campus_pack.default_department()
+    if dept and dept[:2] in text:
+        variants.append(f"{dept} " + text[:12])
     return list(dict.fromkeys(variants))[:3]
 
 
@@ -690,13 +717,16 @@ def _remote_results(question: str) -> list[dict]:
     )
     if not any(marker in question for marker in markers):
         return []
+    source_ids = campus_pack.remote_source_ids()
+    if not source_ids:
+        return []
     results: list[dict] = []
     seen: set[str] = set()
     for query in _remote_query_variants(question):
         try:
             payload = remote_search.search_all(
                 query,
-                source_ids=["nwpu-ic", "nwpu-www", "wechat-ic"],
+                source_ids=source_ids,
                 limit=3,
             )
         except Exception:  # pragma: no cover - 网络/反爬异常不应影响回答
@@ -954,7 +984,9 @@ def _remote_reply(
     citations: list[dict] = []
     for index, row in enumerate(results, start=start_index):
         title = str(row.get("title") or "未命名来源").strip()
-        source_name = str(row.get("account") or row.get("source") or "西工大官方来源").strip()
+        source_name = str(
+            row.get("account") or row.get("source") or f"{campus_pack.short_name()}官方来源"
+        ).strip()
         date = str(row.get("date") or "").strip()
         meta = " · ".join(part for part in (source_name, date) if part)
         lines.append(f"[{index}] 《{title}》" + (f"（{meta}）" if meta else ""))
@@ -987,6 +1019,38 @@ def _remote_reply(
     return "\n".join(lines), citations
 
 
+_REPHRASE_RE = re.compile(
+    r"^(?:不是这个|不对|不是的|我是问|我是说|我说的是|没说到重点|没答到点上|答非所问|换个问法)"
+)
+
+
+def _looks_like_rephrase(text: str) -> bool:
+    clean = re.sub(r"\s+", "", str(text or ""))
+    return bool(clean and len(clean) <= 40 and _REPHRASE_RE.search(clean))
+
+
+def _record_rephrase_gap(conversation_id: str, channel: str) -> None:
+    try:
+        rows = db.query(
+            "SELECT id, role, content, created_at FROM messages WHERE conversation_id = ? "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 4",
+            (conversation_id,),
+        )
+        prev_user = next((r for r in rows if r.get("role") == "user"), None)
+        if not prev_user:
+            return
+        insights.record_answer_signal(
+            message_id=str(prev_user.get("id") or ""),
+            conversation_id=conversation_id,
+            channel=channel,
+            question=str(prev_user.get("content") or ""),
+            retrieval={"rephrase_followup": True},
+            fallback=False,
+        )
+    except Exception:  # pragma: no cover - 隐性信号采集失败不影响回答
+        logger.debug("记录连续追问纠偏信号失败（已忽略）", exc_info=True)
+
+
 # ---------------------------------------------------------------------------
 # 主入口（跨模块契约，见 docs/CONTRACT.md §6；签名保持不变）
 # ---------------------------------------------------------------------------
@@ -997,6 +1061,7 @@ def answer(
     session_key: str = "web:default",
     conversation_id: str | None = None,
     user_label: str | None = None,
+    student_profile: dict[str, str] | None = None,
     on_delta=None,
     on_meta=None,
 ) -> dict:
@@ -1054,7 +1119,11 @@ def answer(
             text=text, conversation=conversation, started=started, channel=channel
         )
 
+    if conversation is not None and _looks_like_rephrase(text):
+        _record_rephrase_gap(conversation["id"], channel)
+
     citations: list[dict] = []
+    cards: list[dict] = []
     navigation: dict = {"method": "none", "pages": []}
     retrieval: dict = {
         "wiki_used": False,
@@ -1088,15 +1157,22 @@ def answer(
                 retrieval["non_campus"] = True
             else:
                 pages, navigation = wiki_nav.select_pages_with_method(
-                    text, max_pages=settings["max_pages"]
+                    text,
+                    max_pages=settings["max_pages"],
+                    student_profile=student_profile,
                 )
             if pages:
                 retrieval["wiki_used"] = True
+                cards = wiki_nav.build_cards(pages)
+                trigger = intake.detect_trigger_card(text)
+                if trigger:
+                    cards.append(trigger)
                 if on_meta:
                     try:
                         on_meta(
                             {
                                 "navigation": navigation,
+                                "cards": cards,
                                 "pages": [
                                     {
                                         "id": page.get("id"),
@@ -1110,8 +1186,18 @@ def answer(
                     except Exception:  # pragma: no cover - 展示层失败不影响回答
                         logger.exception("流式元信息回调失败（已忽略）")
                 reply, citations, fallback_used, answer_model, answer_provider = (
-                    _answer_from_pages(text, pages, settings, history, on_delta=on_delta)
+                    _answer_from_pages(
+                        text,
+                        pages,
+                        settings,
+                        history,
+                        on_delta=on_delta,
+                        student_profile=student_profile,
+                    )
                 )
+                cards = wiki_nav.build_cards(pages, citations=citations)
+                if trigger:
+                    cards.append(trigger)
                 if answer_model:
                     model_label = answer_model
                 if answer_provider:
@@ -1177,6 +1263,9 @@ def answer(
                     reply = _no_hit_reply(settings)
                     citations = []
                     fallback_used = True
+                trigger = intake.detect_trigger_card(text)
+                if trigger:
+                    cards.append(trigger)
     except Exception:
         logger.exception("问答编排发生未预期错误，返回兜底回复")
         reply = (
@@ -1228,6 +1317,7 @@ def answer(
         "message_id": assistant_message_id,
         "reply": reply,
         "citations": citations,
+        "cards": cards,
         "model": model_label,
         "provider_type": provider_type,
         "latency_ms": latency_ms,

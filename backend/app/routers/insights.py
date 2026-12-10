@@ -122,6 +122,11 @@ class GapCollectRequest(BaseModel):
     title: str = ""
 
 
+class GapAliasRequest(BaseModel):
+    page_id: str = ""
+    aliases: list[str] = Field(default_factory=list)
+
+
 class SubscriptionCreateRequest(BaseModel):
     name: str = ""
     url: str
@@ -296,6 +301,30 @@ def assign_gap(gap_id: str, payload: GapNoteRequest) -> dict:
     try:
         return insights.update_gap(
             gap_id, "assign", assignee_id=payload.assignee_id, note=payload.note
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post(
+    "/insights/gaps/{gap_id}/verify", dependencies=[Depends(require_admin_token)]
+)
+def verify_gap(gap_id: str) -> dict:
+    try:
+        return insights.verify_gap_hit(gap_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post(
+    "/insights/gaps/{gap_id}/alias", dependencies=[Depends(require_admin_token)]
+)
+def fix_gap_alias(gap_id: str, payload: GapAliasRequest | None = None) -> dict:
+    try:
+        return insights.apply_alias_fix(
+            gap_id,
+            page_id=(payload.page_id if payload else "") or "",
+            aliases=(payload.aliases if payload else None) or None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

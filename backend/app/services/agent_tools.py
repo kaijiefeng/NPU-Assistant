@@ -426,6 +426,52 @@ def _import_text(args: dict, principal: dict) -> dict:
 
 
 @tool(
+    "upsert_micro_note",
+    "把辅导员随口说的一句临时通知或勘误直接写入可问答词条（秒级生效，可选失效日期）。",
+    "content:write",
+    {
+        "content": "必填，临时通知或勘误正文",
+        "title": "可选，词条标题（留空自动提取）",
+        "expires_at": "可选，失效日期 YYYY-MM-DD",
+        "tags": "可选，标签数组或逗号分隔",
+    },
+    write=True,
+)
+def _upsert_micro_note(args: dict, principal: dict) -> dict:
+    page = wiki_builder.upsert_micro_note(
+        _str(args, "content"),
+        title=_str(args, "title"),
+        expires_at=_str(args, "expires_at"),
+        tags=_tags(args) or None,
+        source_channel="agent",
+        author=_principal_name(principal),
+    )
+    return {
+        "page_id": page.get("id"),
+        "title": page.get("title"),
+        "created": bool(page.get("created")),
+        "expires_at": page.get("expires_at") or "",
+    }
+
+
+@tool(
+    "add_page_aliases",
+    "为一个已有 Wiki 词条补充口语问法或缩写别名，解决学生搜不到的问题。",
+    "content:write",
+    {"page_id": "必填，词条 ID", "aliases": "必填，别名字符串数组或逗号分隔"},
+    write=True,
+)
+def _add_page_aliases(args: dict, principal: dict) -> dict:
+    raw_aliases = args.get("aliases")
+    if isinstance(raw_aliases, list):
+        aliases = [str(item).strip() for item in raw_aliases if str(item).strip()]
+    else:
+        aliases = [item.strip() for item in re.split(r"[,，、]+", str(raw_aliases or "")) if item.strip()]
+    page = wiki_builder.add_page_aliases(_str(args, "page_id"), aliases)
+    return {"page_id": page.get("id"), "title": page.get("title"), "aliases": page.get("aliases") or []}
+
+
+@tool(
     "get_scan_directory",
     "查看服务器当前扫描目录、路径来源、项目根目录和限制；可选 path 预览该目录的可收录文件。相对路径以项目根目录为基准，不是浏览器电脑目录。",
     "content:write",
@@ -966,3 +1012,85 @@ def _search_repo(args: dict, principal: dict) -> dict:
         "truncated": len(matches) >= limit or scanned >= 2000,
         "note": "匹配行为纯文本；查看上下文请用 read_file 的 start/lines。",
     }
+
+
+# ---------------------------------------------------------------------------
+# Batch D: ToolProvider 聚合与 ExecutionContext（预留学生端/连接器隔离）
+# ---------------------------------------------------------------------------
+from . import connectors  # noqa: E402
+
+
+class BuiltinToolProvider(connectors.ToolProvider):
+    provider_name = "builtin"
+
+    def list_tools(self, *, scope: str = "admin", role: str = "") -> list[dict]:
+        if scope == "student":
+            # 学生端物理隔离：禁止暴露管理、运维、日志、源码或删除类内建工具
+            return []
+        return tool_catalog(tools_for(role))
+
+    def invoke(self, name: str, args: dict, ctx: connectors.ExecutionContext) -> dict:
+        if ctx.scope != "admin":
+            return {"error": "权限不足：该工具仅限管理端使用"}
+        return call_tool(name, args, ctx.to_principal())
+
+
+class ConnectorToolProvider(connectors.ToolProvider):
+    provider_name = "connector"
+
+    def list_tools(self, *, scope: str = "admin", role: str = "") -> list[dict]:
+        items = connectors.list_connectors(enabled_only=True).get("items") or []
+        tools: list[dict] = []
+        for item in items:
+            if scope == "student" and item.get("scope") != "student":
+                continue
+            tools.append(
+                {
+                    "name": f"connector.{item['id']}",
+                    "description": f"[{item['kind']}/{item['risk_level']}] {item['name']}",
+                    "required": ["action"],
+                    "parameters": {
+                        "action": "必填，要调用的远程动作/工具名",
+                        "arguments": "可选，JSON 对象参数",
+                    },
+                    "scope": item.get("scope") or "student",
+                    "risk_level": item.get("risk_level") or "read",
+                    "ephemeral": bool(item.get("ephemeral", True)),
+                    **({"dangerous": True} if item.get("risk_level") == "commit" else {}),
+                }
+            )
+        return tools
+
+    def invoke(self, name: str, args: dict, ctx: connectors.ExecutionContext) -> dict:
+        cid = str(name or "").removeprefix("connector.")
+        clean_args = args if isinstance(args, dict) else {}
+        return connectors.invoke_connector(
+            cid,
+            str(clean_args.get("action") or "").strip(),
+            clean_args.get("arguments") if isinstance(clean_args.get("arguments"), dict) else {},
+            ctx,
+        )
+
+
+_PROVIDERS: tuple[connectors.ToolProvider, ...] = (
+    BuiltinToolProvider(),
+    ConnectorToolProvider(),
+)
+
+
+def all_tools_for(role: str, *, scope: str = "admin") -> list[dict]:
+    items: list[dict] = []
+    for provider in _PROVIDERS:
+        items.extend(provider.list_tools(scope=scope, role=role))
+    return items
+
+
+def student_tools_for() -> list[dict]:
+    return all_tools_for("", scope="student")
+
+
+def call_tool_with_context(name: str, args: dict, ctx: connectors.ExecutionContext) -> dict:
+    clean_name = str(name or "").strip()
+    if clean_name.startswith("connector."):
+        return ConnectorToolProvider().invoke(clean_name, args, ctx)
+    return BuiltinToolProvider().invoke(clean_name, args, ctx)

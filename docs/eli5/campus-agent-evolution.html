@@ -1,0 +1,634 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ELI5 技术设计报告 · Personal Campus Agent 演进（Batch A–D）</title>
+<style>
+  :root {
+    --bg: #f5f7fb;
+    --card: #ffffff;
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --muted: #64748b;
+    --line: #e2e8f0;
+    --blue: #1d4ed8;
+    --blue-soft: #eff6ff;
+    --blue-border: #bfdbfe;
+    --green: #0f766e;
+    --green-soft: #f0fdfa;
+    --amber: #b45309;
+    --amber-soft: #fffbeb;
+    --violet: #6d28d9;
+    --violet-soft: #f5f3ff;
+    --red: #be123c;
+    --red-soft: #fff1f2;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    font-family: var(--sans);
+    color: var(--ink);
+    background: var(--bg);
+    line-height: 1.7;
+  }
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--line);
+  }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 0 24px; }
+  .topbar-inner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-height: 58px;
+    flex-wrap: wrap;
+  }
+  .brand { font-weight: 700; font-size: 15px; color: var(--ink); text-decoration: none; display: flex; align-items: center; gap: 10px; }
+  .brand-badge {
+    display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px;
+    background: linear-gradient(135deg, #1d4ed8, #0284c7); color: #fff; font-weight: 800; font-size: 14px;
+  }
+  .nav-links { display: flex; gap: 14px; flex-wrap: wrap; }
+  .nav-links a {
+    color: var(--ink-2); text-decoration: none; font-size: 13px; font-weight: 500;
+    padding: 6px 10px; border-radius: 8px;
+  }
+  .nav-links a:hover { background: var(--blue-soft); color: var(--blue); }
+
+  .hero {
+    background: linear-gradient(135deg, #0b1e42 0%, #153e85 55%, #1d4ed8 100%);
+    color: #fff;
+    padding: 52px 0 44px;
+  }
+  .eyebrow {
+    display: inline-block; padding: 4px 12px; border-radius: 999px;
+    background: rgba(255,255,255,0.14); font-size: 12px; letter-spacing: 0.4px; margin-bottom: 14px;
+  }
+  .hero h1 { margin: 0 0 12px; font-size: clamp(26px, 4vw, 38px); line-height: 1.22; }
+  .hero p.lead { margin: 0; max-width: 780px; color: #dbeafe; font-size: 16px; }
+  .kpi-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin-top: 28px;
+  }
+  .kpi {
+    background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.18);
+    border-radius: 14px; padding: 14px 16px;
+  }
+  .kpi strong { display: block; font-size: 24px; line-height: 1.2; }
+  .kpi span { font-size: 12.5px; color: #cbd5e1; }
+
+  main { padding: 34px 0 64px; }
+  section.block {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    padding: 28px;
+    margin-bottom: 24px;
+    box-shadow: 0 4px 18px rgba(15, 23, 42, 0.04);
+  }
+  .sec-tag {
+    display: inline-block; font-size: 11.5px; font-weight: 700; padding: 3px 10px;
+    border-radius: 999px; background: var(--blue-soft); color: var(--blue); margin-bottom: 8px;
+  }
+  .sec-tag.green { background: var(--green-soft); color: var(--green); }
+  .sec-tag.amber { background: var(--amber-soft); color: var(--amber); }
+  .sec-tag.violet { background: var(--violet-soft); color: var(--violet); }
+  h2 { margin: 0 0 10px; font-size: 22px; }
+  h3 { margin: 22px 0 8px; font-size: 16.5px; color: var(--ink); }
+  p { margin: 0 0 12px; color: var(--ink-2); }
+
+  .eli5-box {
+    background: #f8fafc;
+    border-left: 4px solid var(--blue);
+    border-radius: 0 12px 12px 0;
+    padding: 14px 18px;
+    margin: 14px 0 18px;
+  }
+  .eli5-box.green { border-left-color: var(--green); background: #f3fbf9; }
+  .eli5-box.amber { border-left-color: var(--amber); background: #fffcf2; }
+  .eli5-box.violet { border-left-color: var(--violet); background: #faf8ff; }
+  .eli5-title { font-weight: 700; color: var(--ink); margin-bottom: 4px; font-size: 14px; }
+
+  .diagram-card {
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: #fcfdff;
+    padding: 16px;
+    margin: 16px 0 20px;
+    overflow-x: auto;
+  }
+  .diagram-caption { font-size: 12.5px; color: var(--muted); text-align: center; margin-top: 8px; }
+  svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+
+  .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-top: 12px; }
+  .subcard {
+    border: 1px solid var(--line); border-radius: 12px; padding: 16px; background: #fbfcff;
+  }
+  .subcard h4 { margin: 0 0 8px; font-size: 14.5px; color: var(--ink); }
+  ul, ol { margin: 6px 0 12px; padding-left: 20px; color: var(--ink-2); }
+  li { margin-bottom: 5px; }
+  code {
+    font-family: var(--mono); font-size: 12.5px; background: #f1f5f9;
+    padding: 2px 6px; border-radius: 6px; color: #0f172a;
+  }
+  pre {
+    margin: 10px 0 14px; padding: 14px 16px; border-radius: 12px; background: #0f172a; color: #e2e8f0;
+    font-family: var(--mono); font-size: 12.5px; line-height: 1.55; overflow-x: auto;
+  }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13.5px; }
+  th, td { border: 1px solid var(--line); padding: 9px 12px; text-align: left; vertical-align: top; }
+  th { background: #f8fafc; font-weight: 700; color: var(--ink); }
+  .pill {
+    display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+  }
+  .pill-blue { background: var(--blue-soft); color: var(--blue); }
+  .pill-green { background: var(--green-soft); color: var(--green); }
+  .pill-amber { background: var(--amber-soft); color: var(--amber); }
+  .pill-red { background: var(--red-soft); color: var(--red); }
+
+  .mock-ui {
+    border: 1px solid #cbd5e1; border-radius: 14px; background: #fff; padding: 14px; font-size: 13px;
+    box-shadow: 0 6px 16px rgba(15,23,42,0.06);
+  }
+  .mock-head { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--line); padding-bottom: 8px; margin-bottom: 10px; font-weight: 700; }
+  .mock-check { display: flex; align-items: center; gap: 8px; margin: 4px 0; color: var(--ink-2); }
+  .mock-btn {
+    display: inline-block; padding: 4px 10px; border-radius: 7px; font-size: 12px; font-weight: 600;
+    background: var(--blue); color: #fff;
+  }
+  .mock-btn.ghost { background: var(--blue-soft); color: var(--blue); }
+  footer { text-align: center; color: var(--muted); font-size: 12.5px; padding: 12px 0 36px; }
+</style>
+</head>
+<body>
+
+<nav class="topbar">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="#top"><span class="brand-badge">E</span><span>ELI5 技术设计报告 · Personal Campus Agent</span></a>
+    <div class="nav-links">
+      <a href="#overview">演进全景</a>
+      <a href="#batch-a">A · 办事卡与预审台</a>
+      <a href="#batch-b">B · 日常自进化</a>
+      <a href="#batch-c">C · 去校化与身份</a>
+      <a href="#batch-d">D · 连接器与 MCP</a>
+      <a href="#pitfalls">审阅复盘与接手指南</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <span class="eyebrow">设计文档 · ELI5（通俗解释 + 技术实现）· 覆盖 Batch A–D</span>
+    <h1>把「政策问答库」升级为<br />「无 API 也能减负的校园事务助理」</h1>
+    <p class="lead">
+      面向后续接手开发者与项目评审：用生活化类比讲清楚为什么改、改了什么，再用清晰的模块边界、数据流向、表结构迁移与防踩坑记录还原底层实现。
+    </p>
+    <div class="kpi-grid">
+      <div class="kpi"><strong>Batch A–D</strong><span>4 大演进批次全部落地并验收</span></div>
+      <div class="kpi"><strong>0 重依赖</strong><span>延续单 LLM + SQLite + 原生前端</span></div>
+      <div class="kpi"><strong>47 工具 + 沙箱</strong><span>管理员/学生权限物理隔离</span></div>
+      <div class="kpi"><strong>50+ 回归绿灯</strong><span>含旧库迁移、脱敏与审阅修复</span></div>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <!-- 0. 演进全景 -->
+  <section class="block" id="overview">
+    <span class="sec-tag">0 · 全局视角</span>
+    <h2>演进全景：我们在解决什么现实矛盾？</h2>
+    <div class="eli5-box">
+      <div class="eli5-title">🧒 ELI5 一句话讲明白</div>
+      <p style="margin:0">
+        以前这系统像一个<strong>“只背了西工大《学生手册》的图书管理员”</strong>——学生问什么，它翻书念一段。但真实世界里：
+        ① 辅导员天天被微信里的请假、要表格、反复追问补材料淹没；② 学校教务和 OA 系统是封闭的，根本拿不到 API；③ 换个学校想用还得改代码。
+        于是我们做了四件事：<strong>门口摆预审收银台（A）+ 随手记笔记（B）+ 换学校档案袋（C）+ 墙上预留安全插座（D）</strong>。
+      </p>
+    </div>
+
+    <div class="diagram-card">
+      <svg viewBox="0 0 980 340" width="980" height="340" xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+          </marker>
+        </defs>
+        <!-- Left: Users -->
+        <rect x="16" y="28" width="175" height="124" rx="12" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>
+        <text x="103" y="54" text-anchor="middle" font-size="13" font-weight="700" fill="#1e3a8a">在校学生（Web / 群）</text>
+        <text x="103" y="76" text-anchor="middle" font-size="11.5" fill="#334155">• 选身份：本研 / 校区</text>
+        <text x="103" y="96" text-anchor="middle" font-size="11.5" fill="#334155">• 问政策 + 拿办事清单</text>
+        <text x="103" y="116" text-anchor="middle" font-size="11.5" fill="#334155">• 填结构化预审单</text>
+        <text x="103" y="136" text-anchor="middle" font-size="11.5" fill="#334155">• 下载表格模板</text>
+
+        <rect x="16" y="182" width="175" height="128" rx="12" fill="#f0fdfa" stroke="#5eead4" stroke-width="1.5"/>
+        <text x="103" y="208" text-anchor="middle" font-size="13" font-weight="700" fill="#115e59">一线辅导员（极度忙碌）</text>
+        <text x="103" y="230" text-anchor="middle" font-size="11.5" fill="#334155">• 一键复制 OA 摘要</text>
+        <text x="103" y="250" text-anchor="middle" font-size="11.5" fill="#334155">• 回复工单顺手沉淀词条</text>
+        <text x="103" y="270" text-anchor="middle" font-size="11.5" fill="#334155">• #记住 / #勘误 秒级更新</text>
+        <text x="103" y="290" text-anchor="middle" font-size="11.5" fill="#334155">• 缺口一键补别名并复查</text>
+
+        <!-- Center: Core Pipeline -->
+        <rect x="240" y="22" width="490" height="292" rx="16" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.8"/>
+        <text x="485" y="48" text-anchor="middle" font-size="14" font-weight="700" fill="#0f172a">核心演进引擎（FastAPI + SQLite + 单 LLM）</text>
+
+        <!-- Batch C -->
+        <rect x="260" y="64" width="215" height="72" rx="10" fill="#fffbeb" stroke="#fcd34d"/>
+        <text x="367" y="86" text-anchor="middle" font-size="12.5" font-weight="700" fill="#92400e">C · Campus Pack 档案袋</text>
+        <text x="367" y="106" text-anchor="middle" font-size="11" fill="#475569">packs/nwpu + settings 覆盖</text>
+        <text x="367" y="123" text-anchor="middle" font-size="11" fill="#475569">身份加权 / 脱敏白名单 / 校名</text>
+
+        <!-- Batch A -->
+        <rect x="495" y="64" width="215" height="72" rx="10" fill="#eff6ff" stroke="#93c5fd"/>
+        <text x="602" y="86" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1e40af">A · 办事卡 + 事务预审台</text>
+        <text x="602" y="106" text-anchor="middle" font-size="11" fill="#475569">wiki_nav.build_cards()</text>
+        <text x="602" y="123" text-anchor="middle" font-size="11" fill="#475569">intake 预检 + oa_summary</text>
+
+        <!-- Batch B -->
+        <rect x="260" y="152" width="215" height="78" rx="10" fill="#f0fdfa" stroke="#5eead4"/>
+        <text x="367" y="174" text-anchor="middle" font-size="12.5" font-weight="700" fill="#115e59">B · 日常自进化闭环</text>
+        <text x="367" y="194" text-anchor="middle" font-size="11" fill="#475569">工单脱敏沉淀 · #记住微知识</text>
+        <text x="367" y="211" text-anchor="middle" font-size="11" fill="#475569">隐性缺口 · 补别名回归验证</text>
+
+        <!-- Batch D -->
+        <rect x="495" y="152" width="215" height="78" rx="10" fill="#f5f3ff" stroke="#c4b5fd"/>
+        <text x="602" y="174" text-anchor="middle" font-size="12.5" font-weight="700" fill="#5b21b6">D · ToolProvider 安全插座</text>
+        <text x="602" y="194" text-anchor="middle" font-size="11" fill="#475569">ExecutionContext(student|admin)</text>
+        <text x="602" y="211" text-anchor="middle" font-size="11" fill="#475569">mcp_http / openapi / ephemeral</text>
+
+        <!-- Bottom inside center: DB -->
+        <rect x="260" y="246" width="450" height="52" rx="10" fill="#f8fafc" stroke="#94a3b8"/>
+        <text x="485" y="268" text-anchor="middle" font-size="12" font-weight="700" fill="#334155">SQLite 幂等增量表结构（db.init_db 兼容旧库）</text>
+        <text x="485" y="286" text-anchor="middle" font-size="11" fill="#64748b">wiki_pages(+page_kind/action_card) · handoff_requests(+structured_payload/oa_summary/distilled) · knowledge_gaps(+gap_kind/verified) · tool_connectors</text>
+
+        <!-- Right: External / Closed Systems -->
+        <rect x="780" y="40" width="182" height="114" rx="12" fill="#fff1f2" stroke="#fda4af" stroke-dasharray="5,4"/>
+        <text x="871" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#9f1239">封闭校内系统（无 API）</text>
+        <text x="871" y="88" text-anchor="middle" font-size="11" fill="#475569">OA / 教务 / 学工平台</text>
+        <text x="871" y="110" text-anchor="middle" font-size="11" fill="#475569">辅导员复制 oa_summary</text>
+        <text x="871" y="128" text-anchor="middle" font-size="11" fill="#475569">或导出 CSV 人工录入</text>
+
+        <rect x="780" y="182" width="182" height="114" rx="12" fill="#f5f3ff" stroke="#c4b5fd" stroke-dasharray="5,4"/>
+        <text x="871" y="208" text-anchor="middle" font-size="12.5" font-weight="700" fill="#5b21b6">未来开放系统（可选）</text>
+        <text x="871" y="230" text-anchor="middle" font-size="11" fill="#475569">校方 MCP Server</text>
+        <text x="871" y="252" text-anchor="middle" font-size="11" fill="#475569">OpenAPI / Webhook</text>
+        <text x="871" y="270" text-anchor="middle" font-size="11" fill="#475569">受 risk_level 确认门管控</text>
+
+        <!-- Arrows -->
+        <line x1="191" y1="88" x2="238" y2="88" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)" />
+        <line x1="191" y1="246" x2="238" y2="246" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)" />
+        <line x1="730" y1="98" x2="778" y2="98" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)" />
+        <line x1="730" y1="215" x2="778" y2="236" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)" />
+      </svg>
+      <div class="diagram-caption">图 1：Batch A–D 改造后的系统全局结构与“封闭系统外围减负 + 开放接口预留”协同关系</div>
+    </div>
+  </section>
+
+  <!-- 1. Batch A -->
+  <section class="block" id="batch-a">
+    <span class="sec-tag">批次 A · 办事卡 + 事务预审工单</span>
+    <h2>1. 拿不到 OA / 教务 API，怎么替辅导员真正减负？</h2>
+    <div class="eli5-box">
+      <div class="eli5-title">🧒 ELI5 类比：游乐园门口的“资料预审小桌板”</div>
+      <p style="margin:0">
+        假设校内审批系统是一扇上了锁的玻璃门（没有 API）。以前学生空着手跑到微信里喊“老师我请假”，辅导员得当场当复读机：“几号走？去哪？家长知道吗？病历呢？”。
+        现在我们在门外摆了一张<strong>带格式的小桌板</strong>：助手先自动把“需要带什么材料、步骤几步”列成<strong>带复选框的便利贴（办事卡）</strong>；学生真要申请时，弹窗按模板把信息一次填齐、系统算好天数并核对校规，最后打出一张整整齐齐的<strong>「OA 填报小纸条」</strong>——辅导员只用点“复制”，去系统里粘贴确认即可。
+      </p>
+    </div>
+
+    <div class="two-col">
+      <div class="subcard">
+        <h4>学生端界面示意（办事卡 + 事务触发）</h4>
+        <div class="mock-ui">
+          <div class="mock-head"><span>📘 请假审批指引</span><span class="mock-btn ghost">校内入口 ↗</span></div>
+          <div style="font-size:12px;color:#475569;margin-bottom:8px">适用：全日制本科生 · 地点：学院学工办 302 · 电话：029-88491234</div>
+          <div class="mock-check"><input type="checkbox" checked onclick="return false"> <span>1. 家长知情同意截图</span></div>
+          <div class="mock-check"><input type="checkbox" onclick="return false"> <span>2. 校医院/三甲医院诊断证明（病假）</span></div>
+          <div style="margin-top:10px;padding:8px;border-radius:8px;background:#eff6ff;display:flex;justify-content:space-between;align-items:center">
+            <span style="font-size:12px;color:#1e40af;font-weight:600">需要正式办理「请假审批预审」？</span>
+            <span class="mock-btn">填写预审单</span>
+          </div>
+        </div>
+      </div>
+      <div class="subcard">
+        <h4>辅导员服务台示意（标准摘要 + 一键复制）</h4>
+        <div class="mock-ui">
+          <div class="mock-head"><span>[请假审批预审] NPU-20261210-0001</span><span class="pill pill-amber">待认领</span></div>
+          <div style="font-size:12px;color:#b45309;margin-bottom:6px">预检：基础表单字段已齐全；预估请假天数：约 5 天；超过 3 天通常需学院领导审批</div>
+          <pre style="margin:6px 0;padding:8px;font-size:11.5px">【请假审批预审】
+姓名：张三 ｜ 学号：2024001 ｜ 请假类型：事假
+开始：2026-12-12 08:00 ｜ 结束：2026-12-16 20:00
+去向：西安市外探亲 ｜ 家长知情：已知情同意</pre>
+          <div style="display:flex;gap:8px;margin-top:8px">
+            <span class="mock-btn">复制 OA 摘要</span>
+            <span class="mock-btn ghost">导出台账 CSV</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <h3>技术实现方式（Batch A）</h3>
+    <ul>
+      <li><strong>数据库幂等扩展</strong>（<code>backend/app/db.py</code>）：<code>wiki_pages</code> 增加 <code>page_kind</code>（<code>policy|guide|template|contact</code>）和 <code>action_card</code>（JSON）；<code>handoff_requests</code> 增加 <code>request_type</code>、<code>structured_payload</code>、<code>precheck_note</code>、<code>oa_summary</code>。<code>init_db()</code> 通过 <code>PRAGMA table_info</code> 动态补列，旧库零损耗升级。</li>
+      <li><strong>编译期抽取与安全清洗</strong>（<code>services/wiki_builder.py</code>）：更新编译提示词，让 LLM 顺带输出 <code>page_kind</code> 与 <code>action_card</code>；<code>normalize_action_card()</code> 限制字段长度并用 <code>_safe_card_url()</code> 拦截 <code>javascript:</code> 等危险协议；合并已有词条时用 <code>_merge_action_cards()</code> 自动补齐空字段与列表并集。</li>
+      <li><strong>问答卡片装配</strong>（<code>services/wiki_nav.py</code> + <code>counselor.py</code>）：新增 <code>build_cards(pages, citations)</code> 聚合办事步骤、可勾选清单、联系信息与关联文件下载链接；同时调用 <code>intake.detect_trigger_card(text)</code> 识别“我要请假/开证明/缓考/报销”意图，追加 <code>intake_trigger</code> 快捷按钮，随 <code>/api/chat</code> 与 SSE <code>meta/done</code> 下发。</li>
+      <li><strong>事务模板与预审生成</strong>（<code>services/intake.py</code> + <code>services/handoff.py</code> + <code>routers/handoff.py</code>）：
+        <ul>
+          <li><code>GET /api/handoff/templates</code> 下发五类校园高频事务表单定义（避免前端写死）；</li>
+          <li><code>POST /api/handoff</code> 接收 <code>request_type</code> 与 <code>structured_payload</code>，计算预估天数、校规提醒与缺失项，拼装 <code>oa_summary</code>；若同会话已有普通 <code>consult</code> 激活工单，再补交结构化预审单时自动升级更新该工单而不是被幂等丢弃；</li>
+          <li><code>GET /api/handoff/export</code> 导出带 UTF-8 BOM（<code>\ufeff</code>）的 CSV 台账，Excel 直接双击不乱码；</li>
+          <li>前端 <code>knowledge.js</code> + <code>routers/wiki.py</code> 新增 <code>kind</code> 类型筛选，方便学生直奔「表格模板」下载空白表。</li>
+        </ul>
+      </li>
+    </ul>
+  </section>
+
+  <!-- 2. Batch B -->
+  <section class="block" id="batch-b">
+    <span class="sec-tag green">批次 B · 融入辅导员日常的自进化闭环</span>
+    <h2>2. 辅导员连喝水时间都没有，知识库怎么“自己长肉”？</h2>
+    <div class="eli5-box green">
+      <div class="eli5-title">🧒 ELI5 类比：跟在老师身边的“速记小本本”</div>
+      <p style="margin:0">
+        让辅导员晚上回家专门写文档是不现实的。所以我们把进化藏进了老师<strong>本来就在做的动作里</strong>：
+        ① 回复一次学生工单，系统顺手用黑记号笔涂掉手机号/身份证，把回答誊抄进词条草稿；
+        ② 在 QQ/微信群或右侧助手打一句 <code>#记住 东区澡堂周六停水，有效期至 2026-12-20</code>，1 秒上岗、到期自动下架；
+        ③ 学生连续反问“不是这个”或者搜不到时，错题本自动诊断出是不是“学生叫的外号没写进词条别名”，老师点一下「补别名」立刻验证是否能搜到。
+      </p>
+    </div>
+
+    <div class="diagram-card">
+      <svg viewBox="0 0 960 245" width="960" height="245" xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">
+        <defs>
+          <marker id="arrowB" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e" />
+          </marker>
+        </defs>
+        <!-- Row 1: Handoff distill -->
+        <rect x="16" y="16" width="210" height="58" rx="10" fill="#f0fdfa" stroke="#5eead4"/>
+        <text x="121" y="39" text-anchor="middle" font-size="12" font-weight="700" fill="#115e59">① 辅导员回复工单</text>
+        <text x="121" y="59" text-anchor="middle" font-size="11" fill="#475569">默认勾选“沉淀为词条草稿”</text>
+
+        <rect x="265" y="16" width="220" height="58" rx="10" fill="#fff" stroke="#99f6e4"/>
+        <text x="375" y="39" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">redaction 隐私抹除</text>
+        <text x="375" y="59" text-anchor="middle" font-size="11" fill="#475569">去手机/身份证/私邮，留办公电话</text>
+
+        <rect x="525" y="16" width="205" height="58" rx="10" fill="#fff" stroke="#99f6e4"/>
+        <text x="627" y="39" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">distill_qa_draft()</text>
+        <text x="627" y="59" text-anchor="middle" font-size="11" fill="#475569">LLM 提炼或确定性成 FAQ 草稿</text>
+
+        <rect x="770" y="16" width="174" height="58" rx="10" fill="#fef3c7" stroke="#f59e0b"/>
+        <text x="857" y="39" text-anchor="middle" font-size="12" font-weight="700" fill="#92400e">wiki_pages (needs_review)</text>
+        <text x="857" y="59" text-anchor="middle" font-size="11" fill="#475569">回写 distilled_page_id 防重复</text>
+
+        <line x1="226" y1="45" x2="263" y2="45" stroke="#0f766e" stroke-width="1.5" marker-end="url(#arrowB)"/>
+        <line x1="485" y1="45" x2="523" y2="45" stroke="#0f766e" stroke-width="1.5" marker-end="url(#arrowB)"/>
+        <line x1="730" y1="45" x2="768" y2="45" stroke="#0f766e" stroke-width="1.5" marker-end="url(#arrowB)"/>
+
+        <!-- Row 2: Micro note -->
+        <rect x="16" y="94" width="210" height="58" rx="10" fill="#f0fdfa" stroke="#5eead4"/>
+        <text x="121" y="117" text-anchor="middle" font-size="12" font-weight="700" fill="#115e59">② #记住 / #勘误 / 助手</text>
+        <text x="121" y="137" text-anchor="middle" font-size="11" fill="#475569">仅通道管理员 / content:write</text>
+
+        <rect x="265" y="94" width="220" height="58" rx="10" fill="#fff" stroke="#99f6e4"/>
+        <text x="375" y="117" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">upsert_micro_note()</text>
+        <text x="375" y="137" text-anchor="middle" font-size="11" fill="#475569">提取标题 + 解析“有效期至”日期</text>
+
+        <rect x="525" y="94" width="205" height="58" rx="10" fill="#fff" stroke="#99f6e4"/>
+        <text x="627" y="117" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">version+1 &amp; 刷新缓存签名</text>
+        <text x="627" y="137" text-anchor="middle" font-size="11" fill="#475569">同名追加勘误 / 新建直接 ready</text>
+
+        <rect x="770" y="94" width="174" height="58" rx="10" fill="#dcfce7" stroke="#22c55e"/>
+        <text x="857" y="117" text-anchor="middle" font-size="12" font-weight="700" fill="#166534">1 秒即可问答命中</text>
+        <text x="857" y="137" text-anchor="middle" font-size="11" fill="#475569">到期由 freshness 自动降权</text>
+
+        <line x1="226" y1="123" x2="263" y2="123" stroke="#0f766e" stroke-width="1.5" marker-end="url(#arrowB)"/>
+        <line x1="485" y1="123" x2="523" y2="123" stroke="#0f766e" stroke-width="1.5" marker-end="url(#arrowB)"/>
+        <line x1="730" y1="123" x2="768" y2="123" stroke="#0f766e" stroke-width="1.5" marker-end="url(#arrowB)"/>
+
+        <!-- Row 3: Gap diagnosis -->
+        <rect x="16" y="172" width="210" height="58" rx="10" fill="#f0fdfa" stroke="#5eead4"/>
+        <text x="121" y="195" text-anchor="middle" font-size="12" font-weight="700" fill="#115e59">③ 显性 + 隐性缺口信号</text>
+        <text x="121" y="215" text-anchor="middle" font-size="11" fill="#475569">点踩 / 无命中 / 连续纠偏 / 转人工</text>
+
+        <rect x="265" y="172" width="220" height="58" rx="10" fill="#fff" stroke="#99f6e4"/>
+        <text x="375" y="195" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">classify_gap() 分诊</text>
+        <text x="375" y="215" text-anchor="middle" font-size="11" fill="#475569">alias_gap / missing_doc / conflict</text>
+
+        <rect x="525" y="172" width="205" height="58" rx="10" fill="#fff" stroke="#99f6e4"/>
+        <text x="627" y="195" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">一键补别名 / 关联文档</text>
+        <text x="627" y="215" text-anchor="middle" font-size="11" fill="#475569">POST /insights/gaps/{id}/alias</text>
+
+        <rect x="770" y="172" width="174" height="58" rx="10" fill="#dcfce7" stroke="#22c55e"/>
+        <text x="857" y="195" text-anchor="middle" font-size="12" font-weight="700" fill="#166534">verify_gap_hit() 复测</text>
+        <text x="857" y="215" text-anchor="middle" font-size="11" fill="#475569">重跑导航写入 verified_hit=1</text>
+
+        <line x1="226" y1="201" x2="263" y2="201" stroke="#0f766e" stroke-width="1.5" marker-end="url(#arrowB)"/>
+        <line x1="485" y1="201" x2="523" y2="201" stroke="#0f766e" stroke-width="1.5" marker-end="url(#arrowB)"/>
+        <line x1="730" y1="201" x2="768" y2="201" stroke="#0f766e" stroke-width="1.5" marker-end="url(#arrowB)"/>
+      </svg>
+      <div class="diagram-caption">图 2：三条日常自进化管道——工单回流、微知识速记、缺口分诊与回归复测</div>
+    </div>
+
+    <h3>技术实现方式（Batch B）</h3>
+    <ul>
+      <li><strong>工单沉淀端点</strong>（<code>handoff.distill_to_wiki()</code> + <code>POST /api/handoff/{id}/distill</code>）：汇集同一会话下学生原问题 + <code>navigation_method='handoff'</code> 的辅导员人工回复与 <code>resolution</code>；经 <code>redaction.redact_text()</code> 脱敏后，若默认模型非 mock 则由 LLM 提炼为 JSON 结构化 FAQ，否则确定性成稿落库 <code>status='needs_review'</code>，并把词条 ID 写入 <code>handoff_requests.distilled_page_id</code> 保证幂等。</li>
+      <li><strong>微知识与管理助手扩充</strong>（<code>wiki_builder.upsert_micro_note()</code> + <code>bot_pipeline.py</code> + <code>agent_tools.py</code>）：支持在群聊用 <code>#记住</code> / <code>#勘误</code> 或在管理助手调用 <code>upsert_micro_note</code>、<code>add_page_aliases</code>（内建工具总数从 45 扩充至 <strong>47</strong>，同步纳入 <code>test_agent_tool_coverage.py</code> 全覆盖）。</li>
+      <li><strong>隐性失败捕获与回归验证</strong>（<code>counselor.py</code> + <code>insights.py</code>）：
+        <ul>
+          <li><code>_looks_like_rephrase()</code> 捕获“不是这个/不对/我是问……”等短句追问，记录 <code>rephrase_followup</code>；学生主动点转人工（非危机）记入 <code>handoff_escalated</code>；</li>
+          <li><code>classify_gap()</code> 用词频重叠度扫描既有词条：若已有高重合词条却触发了 <code>no_hit</code>，归因 <code>alias_gap</code> 并填入 <code>suggested_page_id</code>；</li>
+          <li><code>verify_gap_hit()</code> 拿到缺口原问题调用 <code>wiki_nav.select_pages_with_method()</code> 验证补救后是否真正命中，记录 <code>verified_hit</code>（0/1）与 <code>verified_at</code>。</li>
+        </ul>
+      </li>
+    </ul>
+  </section>
+
+  <!-- 3. Batch C -->
+  <section class="block" id="batch-c">
+    <span class="sec-tag amber">批次 C · 去 NWPU 化与学生轻量身份</span>
+    <h2>3. 如何不改代码就把助手搬去任意一所大学？</h2>
+    <div class="eli5-box amber">
+      <div class="eli5-title">🧒 ELI5 类比：可换装的“学校档案袋” + 学生的“胸牌贴纸”</div>
+      <p style="margin:0">
+        以前校名“西北工业大学”、校区、工单前缀 <code>NPU-</code> 和 <code>@nwpu.edu.cn</code> 像刻在墙上的水泥字。现在我们把它们全部装进叫 <strong>Campus Pack</strong> 的档案袋（<code>packs/nwpu/pack.json</code>）；换一所学校只需换个档案袋，或者在网页「设置」里把名字和邮箱后缀改掉就行。
+        同时，学生对话页顶部多了两枚小胸牌（<strong>本科生 / 研究生</strong>、<strong>所在校区</strong>），就像学生走进办公室先报了一下年级校区，助手找词条时就会优先把本群体的规定排在最前面。
+      </p>
+    </div>
+
+    <div class="diagram-card">
+      <svg viewBox="0 0 920 140" width="920" height="140" xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">
+        <defs>
+          <marker id="arrowC" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#b45309" />
+          </marker>
+        </defs>
+        <rect x="16" y="34" width="180" height="72" rx="10" fill="#fffbeb" stroke="#fcd34d"/>
+        <text x="106" y="60" text-anchor="middle" font-size="12" font-weight="700" fill="#92400e">1. NPU_CAMPUS_PACK</text>
+        <text x="106" y="80" text-anchor="middle" font-size="11" fill="#475569">packs/&lt;id&gt;/pack.json</text>
+        <text x="106" y="96" text-anchor="middle" font-size="10.5" fill="#64748b">默认 nwpu · 可选 generic</text>
+
+        <rect x="235" y="34" width="205" height="72" rx="10" fill="#fff" stroke="#fcd34d"/>
+        <text x="337" y="60" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">2. settings 表非空覆盖</text>
+        <text x="337" y="80" text-anchor="middle" font-size="11" fill="#475569">设置页「学校与园区档案」</text>
+        <text x="337" y="96" text-anchor="middle" font-size="10.5" fill="#64748b">空值/空数组不覆盖默认包</text>
+
+        <rect x="480" y="20" width="420" height="100" rx="12" fill="#f8fafc" stroke="#94a3b8"/>
+        <text x="690" y="44" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">3. 统一注入 5 大业务出口（零硬编码）</text>
+        <text x="690" y="66" text-anchor="middle" font-size="11" fill="#334155">• redaction.py：保留本校官方邮箱后缀（不再写死 nwpu.edu.cn）</text>
+        <text x="690" y="84" text-anchor="middle" font-size="11" fill="#334155">• handoff.py：动态生成工单号前缀（如 NPU- / XDU- / CAMPUS-）</text>
+        <text x="690" y="102" text-anchor="middle" font-size="11" fill="#334155">• counselor / wiki_builder / chat.js：校名、远程源与学生校区胶囊</text>
+
+        <line x1="196" y1="70" x2="233" y2="70" stroke="#b45309" stroke-width="1.5" marker-end="url(#arrowC)"/>
+        <line x1="440" y1="70" x2="478" y2="70" stroke="#b45309" stroke-width="1.5" marker-end="url(#arrowC)"/>
+      </svg>
+      <div class="diagram-caption">图 3：Campus Pack 配置优先级与统一注入出口</div>
+    </div>
+
+    <h3>技术实现方式（Batch C）</h3>
+    <ul>
+      <li><strong>解耦层</strong>（<code>backend/app/services/campus_pack.py</code>）：通过 <code>@lru_cache</code> 读取 <code>packs/&lt;id&gt;/pack.json</code>，再叠加数据库 <code>settings</code> 的非空值，暴露 <code>school_name()</code>、<code>ticket_prefix()</code>、<code>official_email_domains()</code>、<code>remote_source_ids()</code> 等纯函数。</li>
+      <li><strong>移除源码硬编码</strong>：清理了 <code>wiki_builder.py</code> 编译提示词、<code>redaction.py</code> 邮箱白名单、<code>counselor.py</code> 远程源列表与默认署名、<code>handoff.py</code> <code>NPU-</code> 工单前缀；保留 <code>packs/nwpu/pack.json</code> 作向后兼容默认包。</li>
+      <li><strong>学生身份柔和加权</strong>（<code>routers/chat.py</code> + <code>wiki_nav.py</code> + <code>chat.js</code>）：
+        <ul>
+          <li>前端用 <code>localStorage('npu_student_profile')</code> 存学生勾选的培养层次与校区，随 <code>POST /api/chat(/stream)</code> 的 <code>student_profile</code> 发送，<strong>不强制登录</strong>；</li>
+          <li><code>wiki_nav._profile_boost()</code> 对命中同一培养层次（如“研究生”）的词条加 <code>+0.08</code>，对互斥层次微降 <code>-0.05</code>（命中校区加 <code>+0.06</code>），再叠加提示词上下文。刻意做“柔和加权”而非“硬过滤”，确保通用政策词条不会被误杀漏召回。</li>
+        </ul>
+      </li>
+    </ul>
+  </section>
+
+  <!-- 4. Batch D -->
+  <section class="block" id="batch-d">
+    <span class="sec-tag violet">批次 D · 外部事务连接器与 MCP 接口预留</span>
+    <h2>4. 未来有学校肯开放教务 / MCP 接口时，怎么接才安全？</h2>
+    <div class="eli5-box violet">
+      <div class="eli5-title">🧒 ELI5 类比：分好电压的安全插座</div>
+      <p style="margin:0">
+        今天学校系统大多是封闭的，但大楼装修时墙上应该先留好<strong>标准插座</strong>。我们把插座严格分成两路：
+        <strong>学生插座</strong>（只能接查课表、校历这类安全连接器）和<strong>管理员插座</strong>（才能接批公文或看日志）；
+        并且规定凡是查个人隐私的结果都贴上<strong>“阅后即焚（ephemeral）”</strong>标签绝不放进公共百科，凡是要替人点提交/退选的动作（<code>commit</code>）必须弹出确认闸刀。
+      </p>
+    </div>
+
+    <div class="diagram-card">
+      <svg viewBox="0 0 920 170" width="920" height="170" xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">
+        <defs>
+          <marker id="arrowD" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#6d28d9" />
+          </marker>
+        </defs>
+        <rect x="16" y="20" width="185" height="54" rx="10" fill="#eff6ff" stroke="#93c5fd"/>
+        <text x="108" y="44" text-anchor="middle" font-size="12" font-weight="700" fill="#1e40af">学生端 Context</text>
+        <text x="108" y="62" text-anchor="middle" font-size="10.5" fill="#475569">scope="student" + delegated_token</text>
+
+        <rect x="16" y="96" width="185" height="54" rx="10" fill="#f5f3ff" stroke="#c4b5fd"/>
+        <text x="108" y="120" text-anchor="middle" font-size="12" font-weight="700" fill="#5b21b6">管理员端 Context</text>
+        <text x="108" y="138" text-anchor="middle" font-size="10.5" fill="#475569">scope="admin" + role 权限</text>
+
+        <rect x="255" y="20" width="245" height="130" rx="12" fill="#fff" stroke="#c4b5fd" stroke-width="1.6"/>
+        <text x="377" y="45" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">ToolProvider 聚合路由</text>
+        <text x="377" y="70" text-anchor="middle" font-size="11" fill="#334155">• BuiltinToolProvider（47 个内建）</text>
+        <text x="377" y="90" text-anchor="middle" font-size="11" fill="#be123c">  → scope=student 时返回 [] 物理隔离</text>
+        <text x="377" y="112" text-anchor="middle" font-size="11" fill="#334155">• ConnectorToolProvider（外部）</text>
+        <text x="377" y="132" text-anchor="middle" font-size="11" fill="#475569">  → 校验 scope / risk_level / token</text>
+
+        <rect x="560" y="20" width="340" height="130" rx="12" fill="#faf8ff" stroke="#a78bfa"/>
+        <text x="730" y="45" text-anchor="middle" font-size="12.5" font-weight="700" fill="#5b21b6">tool_connectors 外部调用护栏</text>
+        <text x="730" y="70" text-anchor="middle" font-size="11" fill="#334155">1. SSRF 校验：默认拒绝内网/回环 URL</text>
+        <text x="730" y="90" text-anchor="middle" font-size="11" fill="#334155">2. 风险三档：read | draft | commit（需 confirm）</text>
+        <text x="730" y="110" text-anchor="middle" font-size="11" fill="#334155">3. 协议适配：mcp_http (JSON-RPC) / openapi</text>
+        <text x="730" y="130" text-anchor="middle" font-size="11" fill="#334155">4. 响应 &gt;256KB 截断 · 超时 8s 降级 Wiki 引导</text>
+
+        <line x1="201" y1="47" x2="253" y2="58" stroke="#6d28d9" stroke-width="1.5" marker-end="url(#arrowD)"/>
+        <line x1="201" y1="123" x2="253" y2="112" stroke="#6d28d9" stroke-width="1.5" marker-end="url(#arrowD)"/>
+        <line x1="500" y1="85" x2="558" y2="85" stroke="#6d28d9" stroke-width="1.5" marker-end="url(#arrowD)"/>
+      </svg>
+      <div class="diagram-caption">图 4：ToolProvider 聚合、学生/管理端权限隔离与 MCP/OpenAPI 外部连接器安全护栏</div>
+    </div>
+
+    <h3>技术实现方式（Batch D）</h3>
+    <ul>
+      <li><strong>抽象契约</strong>（<code>backend/app/services/connectors.py</code> + <code>agent_tools.py</code>）：定义了 <code>ExecutionContext</code> dataclass 与 <code>ToolProvider</code> 抽象基类；保留原有 <code>REGISTRY</code> 与 <code>call_tool</code> 向后兼容，新增 <code>all_tools_for(role, scope)</code>、<code>student_tools_for()</code> 与 <code>call_tool_with_context()</code>。</li>
+      <li><strong>连接器注册表</strong>（<code>tool_connectors</code> 表 + <code>/api/agent/connectors</code>）：需 <code>settings:write</code> 权限管理，配置中的 <code>auth_secret</code> 仅存服务端，返回结构自动替换为 <code>auth_secret_masked</code>；调用时支持 <code>mcp_http</code>（JSON-RPC <code>tools/call</code>）与 <code>openapi/webhook</code> POST，失败永不抛 500 而是降级回退提示。</li>
+    </ul>
+  </section>
+
+  <!-- 5. 审阅复盘与数据库总表 -->
+  <section class="block" id="pitfalls">
+    <span class="sec-tag" style="background:var(--red-soft);color:var(--red)">审阅复盘与接手指南</span>
+    <h2>5. 独立审阅抓出的真实隐患 &amp; 数据库变更总表</h2>
+    <p>在全部代码完成并跑测后的独立审阅阶段，我们真实拦截并修复了 4 个容易在线上踩雷的问题：</p>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:22%">隐患 / 问题</th>
+          <th style="width:39%">当时为什么会出事（根因）</th>
+          <th style="width:39%">最终修正方案</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. 空数组覆盖默认学校白名单</strong><br><span class="pill pill-red">高危</span></td>
+          <td><code>DEFAULT_SETTINGS</code> 在首次 <code>init_db()</code> 时把 <code>official_email_domains="[]"</code> 写入了数据库；<code>campus_pack._setting_list()</code> 解析出空数组 <code>[]</code> 后直接覆盖了 <code>pack.json</code>，导致 <code>@nwpu.edu.cn</code> 办公邮箱被误脱敏。</td>
+          <td>修改 <code>_setting_list()</code>，只有当数据库配置解析出<strong>非空列表</strong>时才覆盖默认包；并在单元测试中用 <code>test_redaction.py</code> 回归验证通过。</td>
+        </tr>
+        <tr>
+          <td><strong>2. 同秒更新词条缓存不刷新</strong><br><span class="pill pill-amber">中危</span></td>
+          <td><code>wiki_nav._PAGES_CACHE</code> 缓存键只看 <code>(COUNT, MAX(updated_at), date)</code>，而 <code>db.now()</code> 精度是秒。同一秒内补充词条别名后，<code>updated_at</code> 不变导致检索仍命中旧缓存。</td>
+          <td><code>add_page_aliases()</code> 同步执行 <code>version = version + 1</code>，并在缓存签名里加入 <code>COALESCE(SUM(version), 0)</code>，彻底消除同秒脏缓存。</td>
+        </tr>
+        <tr>
+          <td><strong>3. 办事卡链接协议注入风险</strong><br><span class="pill pill-amber">安全</span></td>
+          <td>后端虽已做 URL 校验，但前端 <code>chat.js</code> 渲染历史脏数据或第三方快照里的 <code>portal_url</code> / <code>file.url</code> 时，直接拼进了 <code>&lt;a href&gt;</code>。</td>
+          <td>前端新增 <code>safeHref()</code> 二次过滤，仅放行 <code>http://</code>、<code>https://</code> 与非双斜杠站内路径 <code>/</code>。</td>
+        </tr>
+        <tr>
+          <td><strong>4. 连接器返回大包 &amp; 英文键展示</strong><br><span class="pill pill-blue">体验/稳健</span></td>
+          <td>外部连接器若返回超大 JSON 可能撑爆内存；服务台工单详情里 <code>structured_payload</code> 原样显示 <code>student_name</code> 英文键不直观。</td>
+          <td><code>connectors.invoke_connector()</code> 限制响应体最大 <code>256KB</code>；<code>insights-board.js</code> 补齐 <code>PAYLOAD_FIELD_LABELS</code> 中文映射；<code>conftest.py</code> 清理 <code>tool_connectors</code> 表。</td>
+        </tr>
+        <tr>
+          <td><strong>5. 手机端管理助手自动遮挡 &amp; E2E 跨场景污染</strong><br><span class="pill pill-amber">UX/测试</span></td>
+          <td>端到端验证揭露：窄屏（&lt;1024px）下管理助手首次进入默认全屏弹出遮住设置/管理主区；同时 E2E 引擎跨场景共用浏览器未复位视口且未清理 <code>events</code>，导致前序场景污染后续用例。</td>
+          <td><code>agent-panel.js</code> 改为仅桌面宽屏（<code>≥1024px</code>）默认展开，手机窄屏需点按钮开启；<code>engine.py</code> 在每个场景前执行 <code>clear_events()</code> 与复位 <code>1440×960</code> 视口；<code>scenarios.py</code> 对齐 <code>v0.2.2</code> 两级导航并覆盖新动作（96.1% 覆盖率）。</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>数据库增量迁移总表（<code>db.py</code> 全部兼容旧库）</h3>
+    <table>
+      <thead>
+        <tr><th>表名</th><th>新增列 / 新表</th><th>类型与默认值</th><th>用途说明</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>wiki_pages</code></td><td><code>page_kind</code>, <code>action_card</code></td><td><code>TEXT 'policy'</code>, <code>TEXT '{}'</code></td><td>区分政策/指南/表格/联系；存储办事步骤与材料清单</td></tr>
+        <tr><td><code>handoff_requests</code></td><td><code>request_type</code>, <code>structured_payload</code>, <code>precheck_note</code>, <code>oa_summary</code>, <code>distilled_page_id</code></td><td><code>TEXT 'consult'/'{}'/''</code></td><td>事务预审表单、校规预检、一键复制 OA 摘要、关联沉淀词条 ID</td></tr>
+        <tr><td><code>knowledge_gaps</code></td><td><code>gap_kind</code>, <code>suggested_page_id</code>, <code>verified_at</code>, <code>verified_hit</code></td><td><code>TEXT 'missing_doc'/''</code>, <code>INTEGER</code></td><td>缺口归因、关联待补别名词条、补库回归命中标记</td></tr>
+        <tr><td><code>tool_connectors</code></td><td>新建表</td><td>含 <code>kind/scope/risk_level/ephemeral</code></td><td>外部 MCP HTTP / OpenAPI / Webhook 连接器配置注册表</td></tr>
+      </tbody>
+    </table>
+
+    <h3>接手开发与环境提示</h3>
+    <ul>
+      <li>运行全量测试前请确认虚拟环境已安装 <code>backend/requirements.txt</code> 全量依赖（特别是 <code>v0.2.2</code> 新增的 <code>tiktoken&gt;=0.8</code>），否则依赖精确 token 计数的上下文压缩用例会走字节降级估算。</li>
+      <li>修改前端静态 JS 后务必同步提升 <code>frontend/service-worker.js</code> 的 <code>CACHE_VERSION</code>（当前为 <code>v26</code>）并执行 <code>node --check</code>。</li>
+    </ul>
+  </section>
+
+</main>
+
+<footer>
+  NPU-Assistant · 设计文档（ELI5） · 对应演进清单 <code>docs/EVOLUTION-CHECKLIST.md</code>
+</footer>
+</body>
+</html>

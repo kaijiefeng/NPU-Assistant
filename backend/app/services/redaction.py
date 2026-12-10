@@ -33,11 +33,14 @@ def redact_with_stats(text: str) -> tuple[str, Counter]:
         return "******************"
 
     def email(match: re.Match) -> str:
-        domain = match.group(2)
-        if domain.lower().endswith("nwpu.edu.cn"):
+        domain = match.group(2).lower()
+        from . import campus_pack
+
+        allowed_domains = campus_pack.official_email_domains()
+        if any(domain == d or domain.endswith("." + d) for d in allowed_domains):
             return match.group(0)
         counts["personal_email"] += 1
-        return f"***@{domain}"
+        return f"***@{match.group(2)}"
 
     def long_number(_match: re.Match) -> str:
         counts["long_number"] += 1

@@ -17,7 +17,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from ..security import require_admin_token, require_permission
-from ..services import agent_chat, agent_sessions, agent_tools, scheduler
+from ..services import agent_chat, agent_sessions, agent_tools, connectors, scheduler
 
 logger = logging.getLogger("npu-assistant")
 
@@ -156,6 +156,44 @@ def run_schedule(
 ) -> dict:
     try:
         return scheduler.run_now(schedule_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# 外部事务连接器（MCP / OpenAPI 适配器预留，Batch D）
+# ---------------------------------------------------------------------------
+@router.get("/agent/connectors")
+def list_connectors(principal: dict = Depends(require_permission("settings:write"))) -> dict:
+    return connectors.list_connectors()
+
+
+@router.post("/agent/connectors", status_code=201)
+def create_connector(
+    payload: dict, principal: dict = Depends(require_permission("settings:write"))
+) -> dict:
+    try:
+        return connectors.create_connector(
+            name=str(payload.get("name") or ""),
+            kind=str(payload.get("kind") or "mcp_http"),
+            base_url=str(payload.get("base_url") or ""),
+            auth_mode=str(payload.get("auth_mode") or "none"),
+            scope=str(payload.get("scope") or "student"),
+            risk_level=str(payload.get("risk_level") or "read"),
+            ephemeral=bool(payload.get("ephemeral", True)),
+            enabled=bool(payload.get("enabled", True)),
+            config_data=payload.get("config") if isinstance(payload.get("config"), dict) else {},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/agent/connectors/{connector_id}")
+def delete_connector(
+    connector_id: str, principal: dict = Depends(require_permission("settings:write"))
+) -> dict:
+    try:
+        return connectors.delete_connector(connector_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

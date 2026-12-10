@@ -66,6 +66,18 @@ async def _settings_page(ctx: Context, key: str) -> None:
     await ctx.browser.wait_dom_quiet()
 
 
+async def _kb_page(ctx: Context, key: str) -> None:
+    """在知识库管理聚合页通过分组与子页选择器切换页面。"""
+    group = "content" if key in {"pages", "sources"} else "desk"
+    await ctx.browser.click(f'[data-hub-group="{group}"]')
+    await ctx.browser.evaluate(
+        "(() => { const select = document.querySelector('[data-hub-select]');"
+        f" if (select) {{ select.value = {json.dumps(key)};"
+        " select.dispatchEvent(new Event('change', {bubbles:true})); } })()"
+    )
+    await ctx.browser.wait_dom_quiet()
+
+
 @scenario("bootstrap.routes", tags=("smoke", "rsi"), covers=("",))
 async def bootstrap_routes(ctx: Context) -> None:
     async with ctx.step("打开对话页"):
@@ -166,17 +178,20 @@ async def settings_pages(ctx: Context) -> None:
         ctx.expect("E2E Mock" in text, "模型列表未显示沙箱模型")
 
 
-@scenario("ops.tabs", tags=("ops",), covers=("audit-reload",))
+@scenario("ops.tabs", tags=("ops", "rsi"), covers=("audit-reload",))
 async def ops_tabs(ctx: Context) -> None:
-    async with ctx.step("打开运营页"):
-        await _goto(ctx, "#/ops")
-        await ctx.expect_text("服务台")
+    async with ctx.step("打开运维管理页"):
+        await _fresh(ctx, "#/ops")
+        await ctx.expect_text("运维管理")
     async with ctx.step("切换到任务与告警"):
-        await ctx.browser.click('[data-ops-tab="jobs"]')
+        await ctx.browser.click('[data-hub-group="alerts"]')
+        await ctx.expect_text("告警", timeout=15)
+        await ctx.browser.click('[data-hub-group="jobs"]')
         await ctx.expect_text("任务", timeout=15)
     async with ctx.step("切换到审计并刷新"):
-        await ctx.browser.click('[data-ops-tab="audit"]')
+        await ctx.browser.click('[data-hub-group="audit"]')
         await asyncio.sleep(0.6)
+        await ctx.browser.wait_for_selector('[data-action="audit-reload"]', timeout=15)
         await ctx.browser.click('[data-action="audit-reload"]')
         await asyncio.sleep(0.8)
 
@@ -204,7 +219,7 @@ async def mobile_layout(ctx: Context) -> None:
     for route, expected_title in (
         ("#/chat", "对话"),
         ("#/knowledge", "知识库"),
-        ("#/ops", "运营"),
+        ("#/ops", "运维管理"),
         ("#/settings", "设置"),
     ):
         async with ctx.step(f"检查 {route} 无横向滚动"):
@@ -296,9 +311,9 @@ async def knowledge_scan_and_delete(ctx: Context) -> None:
             await asyncio.sleep(1.0)
         ctx.expect(found, "扫描后 60s 内未出现文档")
     async with ctx.step("切换到源文件并刷新"):
-        await ctx.browser.click('[data-action="manage-tab"][data-tab="sources"]')
+        await _kb_page(ctx, "sources")
         if not await ctx.browser.wait_for_selector('[data-action="refresh-docs"]', timeout=8):
-            await ctx.browser.click('[data-action="manage-tab"][data-tab="sources"]')
+            await _kb_page(ctx, "sources")
             await ctx.browser.wait_for_selector('[data-action="refresh-docs"]', timeout=15)
         await ctx.browser.click('[data-action="refresh-docs"]')
         await ctx.expect_text("扫描样例.md", timeout=20)
@@ -332,7 +347,7 @@ async def token_settings_redaction(ctx: Context) -> None:
 @scenario(
     "knowledge.more",
     tags=("knowledge",),
-    covers=("import-text", "refresh-pages", "filter-tag", "doc-pages", "reindex", "seed"),
+    covers=("import-text", "refresh-pages", "filter-kind", "toggle-tags", "filter-tag", "doc-pages", "reindex", "seed"),
 )
 async def knowledge_more(ctx: Context) -> None:
     async with ctx.step("文本收录（与管理助手同款 API）"):
@@ -343,28 +358,33 @@ async def knowledge_more(ctx: Context) -> None:
         )
         ctx.expect(resp.status_code == 201, f"文本收录失败：{resp.status_code}")
     async with ctx.step("切到词条列表并刷新"):
-        await ctx.browser.click('[data-action="manage-tab"][data-tab="pages"]')
+        await _kb_page(ctx, "pages")
         await ctx.browser.wait_for_selector('[data-action="refresh-pages"]', timeout=10)
         await ctx.browser.click('[data-action="refresh-pages"]')
-    async with ctx.step("按标签筛选"):
+    async with ctx.step("按类型与标签筛选"):
         await _goto(ctx, "#/knowledge")
+        if await ctx.browser.wait_for_selector('[data-action="filter-kind"]', timeout=8):
+            await ctx.browser.click('[data-action="filter-kind"][data-kind="policy"]')
+            await asyncio.sleep(0.4)
+        await ctx.browser.wait_for_selector('[data-action="toggle-tags"]', timeout=15)
+        await ctx.browser.click('[data-action="toggle-tags"]')
         await ctx.browser.wait_for_selector('[data-action="filter-tag"]', timeout=15)
         await ctx.browser.click('[data-action="filter-tag"]')
         await asyncio.sleep(0.8)
     async with ctx.step("导入预编译快照"):
         await _goto(ctx, "#/kb-admin")
-        await ctx.browser.click('[data-action="manage-tab"][data-tab="sources"]')
+        await _kb_page(ctx, "sources")
         await ctx.browser.wait_for_selector('[data-action="seed"]', timeout=15)
         await ctx.browser.click('[data-action="seed"]')
         await asyncio.sleep(1.5)
     async with ctx.step("源文件详情与重编译"):
         await _goto(ctx, "#/kb-admin")
-        await ctx.browser.click('[data-action="manage-tab"][data-tab="sources"]')
+        await _kb_page(ctx, "sources")
         await ctx.browser.wait_for_selector('[data-action="doc-pages"]', timeout=15)
         await ctx.browser.click('[data-action="doc-pages"]')
         await asyncio.sleep(0.8)
         await _goto(ctx, "#/kb-admin")
-        await ctx.browser.click('[data-action="manage-tab"][data-tab="sources"]')
+        await _kb_page(ctx, "sources")
         await ctx.browser.wait_for_selector('[data-action="reindex"]', timeout=15)
         await ctx.browser.click('[data-action="reindex"]')
         await asyncio.sleep(2.0)
@@ -373,11 +393,15 @@ async def knowledge_more(ctx: Context) -> None:
 @scenario(
     "chat.more",
     tags=("chat",),
-    covers=("feedback-down", "feedback-reason", "feedback-submit", "feedback-reset", "feedback-cancel", "toggle-history", "open-conversation", "delete-conversation", "handoff-open"),
+    covers=("set-degree", "set-campus", "feedback-down", "feedback-reason", "feedback-submit", "feedback-reset", "feedback-cancel", "toggle-history", "open-conversation", "delete-conversation", "handoff-open"),
 )
 async def chat_more(ctx: Context) -> None:
-    async with ctx.step("发送问题"):
+    async with ctx.step("选择身份标签并发送问题"):
         await _goto(ctx, "#/chat")
+        if await ctx.browser.wait_for_selector('[data-action="set-degree"]', timeout=5):
+            await ctx.browser.click('[data-action="set-degree"]')
+        if await ctx.browser.wait_for_selector('[data-action="set-campus"]', timeout=3):
+            await ctx.browser.click('[data-action="set-campus"]')
         await ctx.browser.type("#chatInput", "心理中心怎么预约？")
         await ctx.browser.press("Enter")
         await ctx.browser.wait_for_selector(".citation-row", timeout=45)
@@ -742,12 +766,12 @@ async def settings_account(ctx: Context) -> None:
 async def knowledge_extra(ctx: Context) -> None:
     async with ctx.step("编辑词条"):
         await _fresh(ctx, "#/kb-admin")
-        await ctx.browser.click('[data-action="manage-tab"][data-tab="pages"]')
+        await _kb_page(ctx, "pages")
         await ctx.browser.wait_for_selector(".wiki-card", timeout=20)
         await ctx.browser.click(".wiki-card")
         if not await ctx.browser.wait_for_selector('[data-action="edit-page"]', timeout=8):
             await _fresh(ctx, "#/kb-admin")
-            await ctx.browser.click('[data-action="manage-tab"][data-tab="pages"]')
+            await _kb_page(ctx, "pages")
             await ctx.browser.wait_for_selector(".wiki-card", timeout=20)
             await ctx.browser.evaluate(
                 "(() => { const c = Array.from(document.querySelectorAll('.wiki-card'))"
@@ -760,13 +784,13 @@ async def knowledge_extra(ctx: Context) -> None:
             )
         if not await ctx.browser.wait_for_selector('[data-action="edit-page"]', timeout=8):
             await _fresh(ctx, "#/kb-admin")
-            await ctx.browser.click('[data-action="manage-tab"][data-tab="pages"]')
+            await _kb_page(ctx, "pages")
             await ctx.browser.wait_for_selector(".wiki-card", timeout=20)
             await ctx.browser.click(".wiki-card")
             await ctx.browser.wait_for_selector('[data-action="edit-page"]', timeout=25)
         await ctx.browser.click('[data-action="edit-page"]')
         await asyncio.sleep(1.0)
-        await ctx.browser.type("form textarea", "E2E 编辑后的正文内容。" * 5)
+        await ctx.browser.type(".modal form textarea", "E2E 编辑后的正文内容。" * 5)
         await _modal_submit(ctx)
         await asyncio.sleep(1.2)
     async with ctx.step("链接收录（本地手册页，与管理助手同款 API）"):
@@ -776,16 +800,16 @@ async def knowledge_extra(ctx: Context) -> None:
         )
         ctx.expect(resp.status_code in (200, 201), f"链接收录失败：{resp.status_code}")
     async with ctx.step("下载源文件"):
-        await ctx.browser.click('[data-action="manage-tab"][data-tab="sources"]')
+        await _kb_page(ctx, "sources")
         if not await ctx.browser.wait_for_selector('[data-action="doc-download"]', timeout=8):
             await _fresh(ctx, "#/kb-admin")
-            await ctx.browser.click('[data-action="manage-tab"][data-tab="sources"]')
+            await _kb_page(ctx, "sources")
         await ctx.browser.wait_for_selector('[data-action="doc-download"]', timeout=20)
         await ctx.browser.click('[data-action="doc-download"]')
         await asyncio.sleep(1.0)
     async with ctx.step("删除一个词条"):
         await _fresh(ctx, "#/kb-admin")
-        await ctx.browser.click('[data-action="manage-tab"][data-tab="pages"]')
+        await _kb_page(ctx, "pages")
         await ctx.browser.wait_for_selector(".wiki-card", timeout=20)
         await ctx.browser.evaluate(
             "(() => { const c = Array.from(document.querySelectorAll('.wiki-card'))"
@@ -807,7 +831,7 @@ async def knowledge_extra(ctx: Context) -> None:
         sample = ctx.sandbox.root / "fixtures" / "E2E清空队列.md"
         sample.parent.mkdir(parents=True, exist_ok=True)
         sample.write_text("# 清空队列\n\n" + "沙箱内容。" * 30, encoding="utf-8")
-        await ctx.browser.click('[data-action="manage-tab"][data-tab="sources"]')
+        await _kb_page(ctx, "sources")
         await ctx.browser.wait_for_selector("#fileInput", timeout=10)
         await ctx.browser.set_files("#fileInput", [sample])
         await asyncio.sleep(2.5)
@@ -840,7 +864,8 @@ async def jobs_actions(ctx: Context) -> None:
     async with ctx.step("打开任务页并刷新"):
         await _fresh(ctx, "#/ops?tab=jobs")
         await ctx.expect_text("任务", timeout=20)
-        await ctx.browser.click('[data-action="jobs-tab"][data-tab="jobs"]')
+        await ctx.browser.click('[data-hub-group="jobs"]')
+        await ctx.browser.wait_for_selector('[data-action="jobs-reload"]', timeout=15)
         await ctx.browser.click('[data-action="jobs-reload"]')
         await asyncio.sleep(1.0)
     async with ctx.step("重试失败任务"):
@@ -861,7 +886,7 @@ async def jobs_actions(ctx: Context) -> None:
             await _confirm(ctx)
             await asyncio.sleep(1.0)
     async with ctx.step("确认并解决告警"):
-        await ctx.browser.click('[data-action="jobs-tab"][data-tab="alerts"]')
+        await ctx.browser.click('[data-hub-group="alerts"]')
         await ctx.browser.wait_for_selector('[data-action="alert-ack"]', timeout=15)
         await ctx.browser.click('[data-action="alert-ack"]')
         await asyncio.sleep(0.8)
@@ -928,8 +953,8 @@ async def insights_actions(ctx: Context) -> None:
         await ctx.browser.click(".desk-row summary")
         await ctx.browser.click('[data-action="handoff-copy"]')
         await ctx.browser.click('[data-action="handoff-reply"]')
-        await ctx.browser.wait_for_selector("textarea", timeout=10)
-        await ctx.browser.type("textarea", "E2E 工单回复内容")
+        await ctx.browser.wait_for_selector(".modal textarea", timeout=10)
+        await ctx.browser.type(".modal textarea", "E2E 工单回复内容")
         await ctx.browser.click('.modal form button[type="submit"]')
         await asyncio.sleep(1.0)
         await ctx.browser.click('[data-action="handoff-resolve"]')
@@ -1103,6 +1128,11 @@ async def mobile_knowledge(ctx: Context) -> None:
         await ctx.browser.press("Escape")
     async with ctx.step("触摸标签筛选"):
         await _goto(ctx, "#/knowledge")
+        if await ctx.browser.wait_for_selector('[data-action="filter-kind"]', timeout=6):
+            await ctx.browser.tap('[data-action="filter-kind"]')
+            await asyncio.sleep(0.4)
+        await ctx.browser.wait_for_selector('[data-action="toggle-tags"]', timeout=15)
+        await ctx.browser.tap('[data-action="toggle-tags"]')
         await ctx.browser.wait_for_selector('[data-action="filter-tag"]', timeout=15)
         await ctx.browser.tap('[data-action="filter-tag"]')
         await asyncio.sleep(0.8)

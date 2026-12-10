@@ -36,6 +36,13 @@ const state = {
   serverTokenRequired: null,
 };
 
+function splitCsvList(raw) {
+  return String(raw || '')
+    .split(/[,，\n]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
 function collect() {
   const quickRows = Array.from(document.querySelectorAll('[data-quick-row]'));
   const quickQuestions = quickRows
@@ -45,6 +52,11 @@ function collect() {
     counselor_name: document.getElementById('settingName')?.value.trim() || '',
     welcome_message: document.getElementById('settingWelcome')?.value || '',
     system_prompt: document.getElementById('settingPrompt')?.value || '',
+    school_name: document.getElementById('settingSchoolName')?.value.trim() || '',
+    school_short_name: document.getElementById('settingSchoolShort')?.value.trim() || '',
+    ticket_prefix: document.getElementById('settingTicketPrefix')?.value.trim() || '',
+    school_campuses: splitCsvList(document.getElementById('settingCampuses')?.value),
+    official_email_domains: splitCsvList(document.getElementById('settingEmailDomains')?.value),
     quick_questions: quickQuestions,
     wiki_max_pages: Number(document.getElementById('settingWikiMaxPages')?.value || 3),
     wiki_answer_max_chars: Number(document.getElementById('settingWikiChars')?.value || 9000),
@@ -120,6 +132,22 @@ function fillForm(settings) {
   if (freshnessStale) freshnessStale.value = settings.freshness_stale_days ?? 180;
   const freshnessWarn = document.getElementById('settingFreshnessWarn');
   if (freshnessWarn) freshnessWarn.value = settings.freshness_expiry_warn_days ?? 30;
+  const schoolName = document.getElementById('settingSchoolName');
+  if (schoolName) schoolName.value = settings.school_name ?? '';
+  const schoolShort = document.getElementById('settingSchoolShort');
+  if (schoolShort) schoolShort.value = settings.school_short_name ?? '';
+  const ticketPrefix = document.getElementById('settingTicketPrefix');
+  if (ticketPrefix) ticketPrefix.value = settings.ticket_prefix ?? '';
+  const campuses = document.getElementById('settingCampuses');
+  if (campuses) {
+    campuses.value = Array.isArray(settings.school_campuses) ? settings.school_campuses.join('，') : '';
+  }
+  const emailDomains = document.getElementById('settingEmailDomains');
+  if (emailDomains) {
+    emailDomains.value = Array.isArray(settings.official_email_domains)
+      ? settings.official_email_domains.join('，')
+      : '';
+  }
   const quickList = document.getElementById('quickList');
   if (quickList) {
     const questions = Array.isArray(settings.quick_questions) ? settings.quick_questions : [];
@@ -162,6 +190,41 @@ function renderShell() {
               <span class="field-label">系统提示词 <em>*</em></span>
               <textarea class="input textarea-code" id="settingPrompt" rows="12" spellcheck="false"></textarea>
             </label>
+          </div>
+        </section>
+
+        <section class="card">
+          <header class="card-head">
+            <div>
+              <h2>${icon('shield')}学校与园区档案（Campus Pack）</h2>
+              <p>配置本校名称、校区与官方邮箱后缀，无需改代码即可迁移到任意高校</p>
+            </div>
+          </header>
+          <div class="form">
+            <div class="form-row">
+              <label class="field">
+                <span class="field-label">学校全称</span>
+                <input class="input" id="settingSchoolName" maxlength="60" placeholder="例如：西北工业大学" />
+              </label>
+              <label class="field">
+                <span class="field-label">学校简称</span>
+                <input class="input" id="settingSchoolShort" maxlength="20" placeholder="例如：西工大" />
+              </label>
+              <label class="field">
+                <span class="field-label">工单前缀</span>
+                <input class="input mono" id="settingTicketPrefix" maxlength="12" placeholder="例如：NPU" />
+              </label>
+            </div>
+            <div class="form-row">
+              <label class="field">
+                <span class="field-label">校区列表 <span class="field-tip">（逗号分隔）</span></span>
+                <input class="input" id="settingCampuses" maxlength="200" placeholder="友谊校区，长安校区" />
+              </label>
+              <label class="field">
+                <span class="field-label">官方邮箱域名白名单 <span class="field-tip">（脱敏时保留）</span></span>
+                <input class="input mono" id="settingEmailDomains" maxlength="200" placeholder="nwpu.edu.cn" />
+              </label>
+            </div>
           </div>
         </section>
 

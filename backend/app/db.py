@@ -68,6 +68,8 @@ CREATE TABLE IF NOT EXISTS wiki_pages (
     status       TEXT NOT NULL DEFAULT 'ready',     -- ready|needs_review
     version      INTEGER NOT NULL DEFAULT 1,
     source_count INTEGER NOT NULL DEFAULT 0,
+    page_kind    TEXT NOT NULL DEFAULT 'policy',    -- policy|guide|template|contact
+    action_card  TEXT NOT NULL DEFAULT '{}',        -- JSON: 办事卡/材料清单/联系信息
     created_at   TEXT NOT NULL,
     updated_at   TEXT NOT NULL
 );
@@ -202,6 +204,10 @@ CREATE TABLE IF NOT EXISTS knowledge_gaps (
     linked_document_id TEXT,
     suggestions        TEXT NOT NULL DEFAULT '[]', -- AI 备选链接（gap_suggest 生成）
     suggested_at       TEXT,
+    gap_kind           TEXT NOT NULL DEFAULT 'missing_doc', -- missing_doc|alias_gap|detail_gap|conflict
+    suggested_page_id  TEXT NOT NULL DEFAULT '',
+    verified_at        TEXT,
+    verified_hit       INTEGER,
     assignee_id        TEXT,
     note               TEXT NOT NULL DEFAULT '',
     created_at         TEXT NOT NULL,
@@ -246,27 +252,32 @@ CREATE INDEX IF NOT EXISTS idx_ops_tasks_status ON ops_tasks(status, created_at)
 -- v0.2.0 handoff + crisis
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS handoff_requests (
-    id                TEXT PRIMARY KEY,
-    ticket_no         TEXT NOT NULL UNIQUE,
-    ticket_token      TEXT NOT NULL,
-    conversation_id   TEXT NOT NULL,
-    message_id        TEXT,
-    channel           TEXT NOT NULL DEFAULT 'web',
-    session_key       TEXT NOT NULL DEFAULT '',
-    user_label        TEXT,
-    contact           TEXT NOT NULL DEFAULT '',
-    reason            TEXT NOT NULL,
-    priority          TEXT NOT NULL DEFAULT 'normal',  -- normal|urgent
-    status            TEXT NOT NULL DEFAULT 'pending', -- pending|claimed|replied|resolved|closed
-    summary           TEXT NOT NULL DEFAULT '',
-    assignee_id       TEXT,
-    resolution        TEXT NOT NULL DEFAULT '',
-    source            TEXT NOT NULL DEFAULT 'student', -- student|system|crisis
-    created_at        TEXT NOT NULL,
-    claimed_at        TEXT,
-    first_response_at TEXT,
-    resolved_at       TEXT,
-    updated_at        TEXT NOT NULL
+    id                 TEXT PRIMARY KEY,
+    ticket_no          TEXT NOT NULL UNIQUE,
+    ticket_token       TEXT NOT NULL,
+    conversation_id    TEXT NOT NULL,
+    message_id         TEXT,
+    channel            TEXT NOT NULL DEFAULT 'web',
+    session_key        TEXT NOT NULL DEFAULT '',
+    user_label         TEXT,
+    contact            TEXT NOT NULL DEFAULT '',
+    reason             TEXT NOT NULL,
+    request_type       TEXT NOT NULL DEFAULT 'consult', -- consult|leave|certificate|exam_defer|reimbursement|other
+    structured_payload TEXT NOT NULL DEFAULT '{}',      -- JSON: 结构化事务预审字段
+    precheck_note      TEXT NOT NULL DEFAULT '',        -- 合规预检提示
+    oa_summary         TEXT NOT NULL DEFAULT '',        -- 一键复制入校内系统的标准摘要
+    priority           TEXT NOT NULL DEFAULT 'normal',  -- normal|urgent
+    status             TEXT NOT NULL DEFAULT 'pending', -- pending|claimed|replied|resolved|closed
+    summary            TEXT NOT NULL DEFAULT '',
+    assignee_id        TEXT,
+    resolution         TEXT NOT NULL DEFAULT '',
+    distilled_page_id  TEXT NOT NULL DEFAULT '',
+    source             TEXT NOT NULL DEFAULT 'student', -- student|system|crisis
+    created_at         TEXT NOT NULL,
+    claimed_at         TEXT,
+    first_response_at  TEXT,
+    resolved_at        TEXT,
+    updated_at         TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_handoff_status ON handoff_requests(status, priority, created_at);
 
@@ -421,6 +432,21 @@ CREATE TABLE IF NOT EXISTS agent_schedules (
     updated_at       TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_agent_schedules_due ON agent_schedules(enabled, next_run_at);
+
+CREATE TABLE IF NOT EXISTS tool_connectors (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    kind        TEXT NOT NULL DEFAULT 'mcp_http',   -- mcp_http|openapi|webhook
+    base_url    TEXT NOT NULL,
+    auth_mode   TEXT NOT NULL DEFAULT 'none',       -- none|bearer|user_oauth
+    scope       TEXT NOT NULL DEFAULT 'student',    -- student|admin
+    risk_level  TEXT NOT NULL DEFAULT 'read',       -- read|draft|commit
+    ephemeral   INTEGER NOT NULL DEFAULT 1,         -- 1=个人瞬态数据不落公共库
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    config      TEXT NOT NULL DEFAULT '{}',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
 """
 
 
@@ -600,19 +626,50 @@ def init_db() -> None:
         "academic_year",
         "doc_type",
         "verified_by",
+        "page_kind",
+        "action_card",
     ):
         if column not in page_columns:
-            default = "'general'" if column == "doc_type" else "''"
+            if column == "doc_type":
+                default = "'general'"
+            elif column == "page_kind":
+                default = "'policy'"
+            elif column == "action_card":
+                default = "'{}'"
+            else:
+                default = "''"
             execute(
                 f"ALTER TABLE wiki_pages ADD COLUMN {column} TEXT NOT NULL DEFAULT {default}"
             )
 
-    # 5) RSI gap AI suggestions: candidate links proposed by LLM-driven search.
+    # 4.1) Batch A/B: structured handoff precheck, OA summary & distilled wiki link.
+    handoff_columns = _column_names("handoff_requests")
+    for column, default in (
+        ("request_type", "'consult'"),
+        ("structured_payload", "'{}'"),
+        ("precheck_note", "''"),
+        ("oa_summary", "''"),
+        ("distilled_page_id", "''"),
+    ):
+        if column not in handoff_columns:
+            execute(
+                f"ALTER TABLE handoff_requests ADD COLUMN {column} TEXT NOT NULL DEFAULT {default}"
+            )
+
+    # 5) RSI gap AI suggestions & Batch B gap classification / verification.
     gap_columns = _column_names("knowledge_gaps")
     if "suggestions" not in gap_columns:
         execute("ALTER TABLE knowledge_gaps ADD COLUMN suggestions TEXT NOT NULL DEFAULT '[]'")
     if "suggested_at" not in gap_columns:
         execute("ALTER TABLE knowledge_gaps ADD COLUMN suggested_at TEXT")
+    if "gap_kind" not in gap_columns:
+        execute("ALTER TABLE knowledge_gaps ADD COLUMN gap_kind TEXT NOT NULL DEFAULT 'missing_doc'")
+    if "suggested_page_id" not in gap_columns:
+        execute("ALTER TABLE knowledge_gaps ADD COLUMN suggested_page_id TEXT NOT NULL DEFAULT ''")
+    if "verified_at" not in gap_columns:
+        execute("ALTER TABLE knowledge_gaps ADD COLUMN verified_at TEXT")
+    if "verified_hit" not in gap_columns:
+        execute("ALTER TABLE knowledge_gaps ADD COLUMN verified_hit INTEGER")
 
     # 6) Drop settings that only existed for BM25 retrieval.
     for key in config.OBSOLETE_SETTINGS:

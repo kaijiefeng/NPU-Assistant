@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import logging
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from ..security import require_admin_token
-from ..services import handoff
+from ..services import handoff, intake
 
 logger = logging.getLogger("npu-assistant")
 
@@ -21,6 +24,8 @@ class HandoffRequest(BaseModel):
     contact: str = ""
     note: str = ""
     summary: str = ""
+    request_type: str = "consult"
+    structured_payload: dict[str, Any] = Field(default_factory=dict)
 
 
 class HandoffReply(BaseModel):
@@ -35,9 +40,19 @@ class HandoffAssign(BaseModel):
     assignee_id: str = "admin"
 
 
+class HandoffDistill(BaseModel):
+    title: str = ""
+    publish: bool = False
+
+
 class CrisisUpdate(BaseModel):
     status: str
     note: str = ""
+
+
+@router.get("/handoff/templates")
+def handoff_templates() -> dict:
+    return {"items": intake.get_templates()}
 
 
 @router.post("/handoff")
@@ -50,6 +65,8 @@ def create_handoff(payload: HandoffRequest) -> dict:
             note=payload.note,
             message_id=payload.message_id,
             summary=payload.summary,
+            request_type=payload.request_type,
+            structured_payload=payload.structured_payload,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -59,12 +76,27 @@ def create_handoff(payload: HandoffRequest) -> dict:
         "ticket_token": ticket["ticket_token"],
         "status": ticket["status"],
         "reason_label": ticket["reason_label"],
+        "request_type": ticket.get("request_type") or "consult",
+        "request_type_label": ticket.get("request_type_label") or "一般人工咨询",
+        "precheck_note": ticket.get("precheck_note") or "",
         "sla": (
             f"紧急情况已记录，值班老师会尽快联系你（目标 {settings.get('crisis_sla_minutes', 5)} 分钟内）。"
             if ticket["priority"] == "urgent"
             else f"已记录，工作时间 {settings.get('handoff_sla_hours', 24)} 小时内回复。"
         ),
     }
+
+
+@router.get("/handoff/export", dependencies=[Depends(require_admin_token)])
+def export_handoffs(status: str = "", request_type: str = "", days: int = 30) -> Response:
+    csv_text = handoff.export_handoffs_csv(
+        status=status, request_type=request_type, days=days
+    )
+    return Response(
+        content=csv_text,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="handoff-tickets.csv"'},
+    )
 
 
 @router.get("/handoff/ticket/{ticket_no}")
@@ -124,6 +156,18 @@ def reply_handoff(handoff_id: str, payload: HandoffReply) -> dict:
 def resolve_handoff(handoff_id: str, payload: HandoffResolve | None = None) -> dict:
     try:
         return handoff.resolve_handoff(handoff_id, (payload.resolution if payload else "") or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/handoff/{handoff_id}/distill", dependencies=[Depends(require_admin_token)])
+def distill_handoff(handoff_id: str, payload: HandoffDistill | None = None) -> dict:
+    try:
+        return handoff.distill_to_wiki(
+            handoff_id,
+            title=(payload.title if payload else "") or "",
+            publish=bool(payload.publish) if payload else False,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

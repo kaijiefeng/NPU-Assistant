@@ -94,6 +94,7 @@ def _page_dict(row: dict | None) -> dict | None:
         return None
     aliases = db.from_json(row.get("aliases"), [])
     tags = db.from_json(row.get("tags"), [])
+    action_card = db.from_json(row.get("action_card"), {})
     fresh = freshness.freshness_for(
         published_at=row.get("published_at"),
         effective_at=row.get("effective_at"),
@@ -120,6 +121,8 @@ def _page_dict(row: dict | None) -> dict | None:
         "verified_at": fresh["verified_at"],
         "academic_year": fresh["academic_year"],
         "doc_type": row.get("doc_type") or "general",
+        "page_kind": row.get("page_kind") or "policy",
+        "action_card": action_card if isinstance(action_card, dict) else {},
         "freshness": fresh,
     }
 
@@ -146,9 +149,15 @@ def _load_ready_pages() -> list[dict]:
 
     try:
         sig_row = db.query_one(
-            "SELECT COUNT(*) AS n, MAX(updated_at) AS u FROM wiki_pages WHERE status = 'ready'"
+            "SELECT COUNT(*) AS n, MAX(updated_at) AS u, COALESCE(SUM(version), 0) AS v "
+            "FROM wiki_pages WHERE status = 'ready'"
         ) or {}
-        key = (int(sig_row.get("n") or 0), sig_row.get("u") or "", _date.today().isoformat())
+        key = (
+            int(sig_row.get("n") or 0),
+            sig_row.get("u") or "",
+            int(sig_row.get("v") or 0),
+            _date.today().isoformat(),
+        )
         if _PAGES_CACHE["key"] == key:
             return list(_PAGES_CACHE["pages"])  # type: ignore[arg-type]
     except Exception:  # pragma: no cover - 签名查询失败时走完整加载
@@ -548,7 +557,38 @@ def _llm_select(query: str, pages: list[dict], max_pages: int) -> list[dict]:
 # ---------------------------------------------------------------------------
 # 对外接口（见 docs/WIKI-DESIGN.md §5）
 # ---------------------------------------------------------------------------
-def search_pages(query: str, *, limit: int = 5) -> dict:
+def _profile_boost(page: dict, student_profile: dict[str, str] | None) -> float:
+    """按学生轻量身份标签做柔和导航加权（匹配加分、明确互斥微降权，不硬过滤）。"""
+    if not student_profile:
+        return 0.0
+    blob = f"{page.get('title') or ''} {' '.join(page.get('tags') or [])} {page.get('summary') or ''}"
+    card = page.get("action_card") or {}
+    if isinstance(card, dict) and card.get("applicable_to"):
+        blob += f" {card['applicable_to']}"
+    boost = 0.0
+    degree = str(student_profile.get("degree") or "").strip()
+    if degree == "本科生":
+        if "本科" in blob:
+            boost += 0.08
+        elif "研究生" in blob or "硕士" in blob or "博士" in blob:
+            boost -= 0.05
+    elif degree == "研究生":
+        if any(k in blob for k in ("研究生", "硕士", "博士")):
+            boost += 0.08
+        elif "本科" in blob:
+            boost -= 0.05
+    campus = str(student_profile.get("campus") or "").strip()
+    if campus and campus in blob:
+        boost += 0.06
+    return boost
+
+
+def search_pages(
+    query: str,
+    *,
+    limit: int = 5,
+    student_profile: dict[str, str] | None = None,
+) -> dict:
     """导航核心：返回 ``{query, method, candidates, selected, latency_ms}``。"""
     started = time.perf_counter()
     query = (query or "").strip()
@@ -580,6 +620,18 @@ def search_pages(query: str, *, limit: int = 5) -> dict:
     max_pages = _max_pages()
     exact = _exact_candidates(query, pages)
     keyword = _keyword_candidates(query, pages)
+    if student_profile:
+        exact = [
+            (page, round(max(0.0, min(1.0, score + _profile_boost(page, student_profile))), 3), reason)
+            for page, score, reason in exact
+        ]
+        exact.sort(key=lambda item: (-item[1], -len(item[2]), item[0]["title"]))
+        for cand in keyword:
+            cand["score"] = round(
+                max(0.0, min(1.0, float(cand["score"]) + _profile_boost(cand["page"], student_profile))),
+                3,
+            )
+        keyword.sort(key=lambda item: (-item["score"], -item["coverage"], item["page"]["title"]))
 
     # Freshness: only drop expired pages when a *meaningful* non-expired
     # candidate exists.  Weak keyword noise must not hide the only exact match.
@@ -711,6 +763,7 @@ def select_pages_with_method(
     question: str,
     *,
     max_pages: int | None = None,
+    student_profile: dict[str, str] | None = None,
 ) -> tuple[list[dict], dict]:
     """选页并返回 ``(pages, navigation)``；navigation 形如
     ``{"method": "keyword", "pages": [{"id": ..., "title": ...}]}``。
@@ -719,7 +772,7 @@ def select_pages_with_method(
     limit_pages = max(1, min(int(max_pages or _max_pages()), 5))
     if not question:
         return [], {"method": "none", "pages": []}
-    result = search_pages(question, limit=max(5, limit_pages * 3))
+    result = search_pages(question, limit=max(5, limit_pages * 3), student_profile=student_profile)
     page_ids = [item["page_id"] for item in result.get("selected") or []][:limit_pages]
     pages = load_pages(page_ids)
     navigation = {
@@ -897,11 +950,78 @@ def attach_citations(
     return reply.rstrip() + "\n" + "\n".join(lines), citations
 
 
+def build_cards(pages: list[dict], citations: list[dict] | None = None) -> list[dict]:
+    """从命中词条抽取结构化办事卡（步骤/材料/联系方式/可下载物料），供前端直观展示。"""
+    if not pages:
+        return []
+    cite_by_page = {
+        str(item.get("page_id") or ""): item
+        for item in (citations or [])
+        if isinstance(item, dict) and item.get("page_id")
+    }
+    cards: list[dict] = []
+    for page in pages:
+        raw_card = page.get("action_card")
+        card = raw_card if isinstance(raw_card, dict) else {}
+        cite = cite_by_page.get(str(page.get("id") or ""))
+        sources = (
+            cite.get("sources")
+            if cite and isinstance(cite.get("sources"), list)
+            else _citation_sources(page)
+        )
+        attachments: list[dict] = []
+        seen_urls: set[str] = set()
+        for src in sources:
+            if not isinstance(src, dict):
+                continue
+            dl = str(src.get("download_url") or "").strip()
+            ext = str(src.get("source_url") or "").strip()
+            target = dl or ext
+            if not target or target in seen_urls:
+                continue
+            seen_urls.add(target)
+            attachments.append(
+                {
+                    "title": str(src.get("document_title") or src.get("source_file") or "相关资料"),
+                    "kind": "download" if dl else "link",
+                    "url": target,
+                }
+            )
+        has_card_fields = any(
+            bool(card.get(k))
+            for k in (
+                "applicable_to",
+                "deadline_text",
+                "steps",
+                "checklist",
+                "location",
+                "office_hours",
+                "phone",
+                "portal_url",
+            )
+        )
+        page_kind = str(page.get("page_kind") or "policy")
+        if not has_card_fields and not (page_kind == "template" and attachments):
+            continue
+        cards.append(
+            {
+                "kind": "action_card",
+                "page_id": page.get("id") or "",
+                "page_title": page.get("title") or "",
+                "page_kind": page_kind,
+                "action_card": card,
+                "attachments": attachments[:4],
+            }
+        )
+    return cards
+
+
 __all__ = [
     "search_pages",
     "select_pages",
     "select_pages_with_method",
     "load_pages",
     "build_context",
+    "build_cards",
     "attach_citations",
 ]

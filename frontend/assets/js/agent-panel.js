@@ -206,7 +206,8 @@ function resetAccount(account) {
   state.preferredWidth = 360;
   dom.root.style.width = '';
   try {
-    state.open = localStorage.getItem(storageKey(OPEN_KEY)) !== '0';
+    const savedOpen = localStorage.getItem(storageKey(OPEN_KEY));
+    state.open = savedOpen === null ? window.innerWidth >= 1024 : savedOpen !== '0';
     state.conversationId = localStorage.getItem(storageKey(CONV_KEY)) || '';
     const width = parseInt(localStorage.getItem(storageKey(WIDTH_KEY)) || '', 10);
     if (width >= 320) setWidth(width);

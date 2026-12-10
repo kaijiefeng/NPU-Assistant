@@ -27,6 +27,9 @@ PUBLIC_SETTING_KEYS = {
     "crisis_enabled",
     "crisis_hotlines",
     "bot_reply_footer",
+    "school_name",
+    "school_short_name",
+    "school_campuses",
 }
 
 
@@ -61,6 +64,12 @@ EDITABLE_SETTINGS = {
     "crisis_keywords_extra",
     "crisis_notify_webhook",
     "knowledge_scan_dir",
+    "school_name",
+    "school_short_name",
+    "ticket_prefix",
+    "school_campuses",
+    "official_email_domains",
+    "official_phone_prefixes",
 }
 
 INT_SETTINGS = (
@@ -73,10 +82,19 @@ INT_SETTINGS = (
 )
 
 BOOL_SETTINGS = ("citations_enabled", "handoff_enabled", "crisis_enabled")
-JSON_LIST_SETTINGS = ("quick_questions", "crisis_hotlines", "crisis_keywords_extra")
+JSON_LIST_SETTINGS = (
+    "quick_questions",
+    "crisis_hotlines",
+    "crisis_keywords_extra",
+    "school_campuses",
+    "official_email_domains",
+    "official_phone_prefixes",
+)
 
 
 def current_settings() -> dict:
+    from ..services import campus_pack
+
     settings = db.all_settings()
     for key in JSON_LIST_SETTINGS:
         try:
@@ -84,6 +102,19 @@ def current_settings() -> dict:
             settings[key] = value if isinstance(value, list) else []
         except (json.JSONDecodeError, TypeError):
             settings[key] = []
+    pack = campus_pack.current_pack()
+    if not str(settings.get("school_name") or "").strip():
+        settings["school_name"] = pack["school_name"]
+    if not str(settings.get("school_short_name") or "").strip():
+        settings["school_short_name"] = pack["short_name"]
+    if not str(settings.get("ticket_prefix") or "").strip():
+        settings["ticket_prefix"] = pack["ticket_prefix"]
+    if not settings.get("school_campuses"):
+        settings["school_campuses"] = pack["campuses"]
+    if not settings.get("official_email_domains"):
+        settings["official_email_domains"] = pack["official_email_domains"]
+    if not settings.get("official_phone_prefixes"):
+        settings["official_phone_prefixes"] = pack["official_phone_prefixes"]
     for key in INT_SETTINGS:
         try:
             settings[key] = int(settings.get(key, 0))

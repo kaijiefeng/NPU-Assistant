@@ -151,8 +151,10 @@ def test_full_lifecycle_creates_worktree_fix_and_cleanup(client, monkeypatch, sa
         cwd=str(sandbox_repo),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
-    assert show.returncode == 0 and "WALLET_FIXED" in show.stdout, show.stdout
+    assert show.returncode == 0 and show.stdout and "WALLET_FIXED" in show.stdout, show.stdout
 
 
 def test_analyze_failure_marks_task_failed(client, monkeypatch, sandbox_repo):

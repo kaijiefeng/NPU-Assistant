@@ -5,7 +5,8 @@ const HANDOFF_STATUS = { pending: '待认领', claimed: '处理中', replied: '�
 const CRISIS_CATEGORY = { suicide: '自杀风险', violence: '暴力风险', sexual: '性侵/骚扰', fraud: '诈骗', medical: '医疗急症', bullying: '霸凌/勒索', other: '需核实' };
 const CRISIS_STATUS = { open: '待处理', acknowledged: '已确认', resolved: '已处置', false_positive: '误报' };
 const STATUS = { open: '待处理', linked: '已关联', resolved: '已解决', ignored: '已忽略', triaged: '处理中' };
-const REASON = { no_hit: '无命中', incomplete: '回答不完整', remote: '远程兜底', fallback: '降级回答', negative_feedback: '负面反馈', not_found: '未找到资料', expired: '内容过期', bad_citation: '引用有误', other: '其他' };
+const REASON = { no_hit: '无命中', incomplete: '回答不完整', remote: '远程兜底', fallback: '降级回答', negative_feedback: '负面反馈', handoff_escalated: '已转人工', rephrase_followup: '连续追问', not_found: '未找到资料', expired: '内容过期', bad_citation: '引用有误', other: '其他' };
+const GAP_KIND = { missing_doc: '缺少资料', alias_gap: '别名缺失', detail_gap: '细节不足', conflict: '口径冲突/过期' };
 const CHANNEL = { web: '网页', console: '调试', qq_official: 'QQ', wechat_mp: '微信' };
 const SUB_STATUS = { ok: '检查成功', 'robots-disallowed': '网站不允许抓取', 'fetch-failed': '连接失败', 'parse-failed': '解析失败', pending: '等待检查', running: '检查中' };
 
@@ -61,13 +62,15 @@ function suggestionsHtml(gap) {
 function gapRow(gap, state, overview = false) {
   const suggestions = gap.suggestions || [];
   const reasons = (gap.reasons || []).map((reason) => REASON[reason] || '其他').join(' · ');
+  const kindLabel = gap.gap_kind_label || GAP_KIND[gap.gap_kind] || '缺少资料';
+  const verifyBadge = gap.verified_hit === 1 ? badge('回归已命中', 'green') : gap.verified_hit === 0 ? badge('仍未命中', 'red') : '';
   const attrs = idAttr(gap.id);
   return row({ key: `gap-${gap.id}`, kind: 'gaps', title: gap.question, urgent: Boolean(gap.priority),
-    subtitle: reasons || '等待补充相关资料',
-    cells: [`<span class="desk-number">${Number(gap.count || 1)} 次</span>`, status(gap.status), time(gap.last_seen_at)],
-    actions: (overview ? button('insights-tab', '去处理', 'data-tab="gaps"') : button('gap-suggest', state.gapSuggesting === gap.id ? '检索中…' : '找资料', `${attrs} ${state.gapSuggesting === gap.id ? 'disabled' : ''}`)) + button('gap-resolve', '解决', attrs),
+    subtitle: `[${kindLabel}] ${reasons || '等待补充相关资料'}${gap.suggested_page ? ` · 疑似关联《${gap.suggested_page.title}》` : ''}`,
+    cells: [`<span class="desk-number">${Number(gap.count || 1)} 次</span>`, `${status(gap.status)}${verifyBadge}`, time(gap.last_seen_at)],
+    actions: (overview ? button('insights-tab', '去处理', 'data-tab="gaps"') : (gap.gap_kind === 'alias_gap' && gap.suggested_page_id ? button('gap-alias', '补别名', attrs, true) : button('gap-suggest', state.gapSuggesting === gap.id ? '检索中…' : '找资料', `${attrs} ${state.gapSuggesting === gap.id ? 'disabled' : ''}`))) + button('gap-resolve', '解决', attrs),
     detailLabel: suggestions.length ? `备选 ${suggestions.length}` : '详情',
-    detail: fields([['来源', CHANNEL[gap.channel] || '其他渠道'], ['首次出现', fmtDateTime(gap.first_seen_at)], ['最近出现', fmtDateTime(gap.last_seen_at)], ['优先级', gap.priority ? '优先补充' : '正常'], ['负责人', gap.assignee_id || '未分配']]) + paragraph('备注', gap.note) + suggestionsHtml(gap) + `<div class="desk-detail-actions">${button('gap-copy', '复制问题', `data-question="${esc(gap.question)}"`)}${!overview ? button('gap-ignore', '忽略', attrs) : ''}</div>`,
+    detail: fields([['缺口归因', kindLabel], ['来源', CHANNEL[gap.channel] || '其他渠道'], ['首次出现', fmtDateTime(gap.first_seen_at)], ['最近出现', fmtDateTime(gap.last_seen_at)], ['优先级', gap.priority ? '优先补充' : '正常'], ['回归检验', gap.verified_hit === 1 ? '已可命中' : gap.verified_hit === 0 ? '仍未命中' : '未验证'], ['负责人', gap.assignee_id || '未分配']]) + paragraph('备注', gap.note) + suggestionsHtml(gap) + `<div class="desk-detail-actions">${gap.suggested_page_id ? button('gap-alias', '一键补充别名', attrs) : ''}${button('gap-verify', '验证命中', attrs)}${button('gap-copy', '复制问题', `data-question="${esc(gap.question)}"`)}${!overview ? button('gap-ignore', '忽略', attrs) : ''}</div>`,
   });
 }
 function overviewHtml(state) {
@@ -81,13 +84,42 @@ function overviewHtml(state) {
 function gapsHtml(state) {
   return board({ title: '知识缺口', kind: 'gaps', count: state.gaps.length, columns: ['问题 / 缺口原因', '出现次数', '状态', '最近出现', '处理'], rows: state.gaps.map((gap) => gapRow(gap, state)).join(''), empty: '暂无知识缺口；无命中和负面反馈会自动进入此队列', footer: '备选资料需核对后收录；标记解决不会自动添加知识内容' });
 }
+const PAYLOAD_FIELD_LABELS = {
+  student_name: '姓名',
+  student_id: '学号 / 班级',
+  leave_type: '请假类型',
+  start_time: '开始日期/时间',
+  end_time: '结束日期/时间',
+  destination: '去向与事由',
+  parent_notified: '家长知情状态',
+  proof_note: '证明材料说明',
+  cert_type: '办理事项',
+  purpose: '用途与接收单位',
+  deadline: '最晚需要时间',
+  course_name: '课程名称',
+  exam_date: '原定考试时间',
+  reason: '申请原因与材料',
+  item_type: '项目类别',
+  amount: '涉及金额/学期',
+  attachments_note: '已准备单据/材料',
+  detail: '事务详情',
+};
+
+function handoffPayloadHtml(item) {
+  const payload = item?.structured_payload && typeof item.structured_payload === 'object' ? item.structured_payload : {};
+  const entries = Object.entries(payload)
+    .filter(([, v]) => v !== '' && v !== null && v !== undefined)
+    .map(([k, v]) => [PAYLOAD_FIELD_LABELS[k] || k, v]);
+  if (!entries.length) return '';
+  return `<section class="desk-detail-section"><h4>预审结构化字段</h4>${fields(entries)}</section>`;
+}
 function handoffsHtml(state) {
   const items = state.handoffs.filter((item) => !['resolved', 'closed'].includes(item.status));
-  return board({ title: '待人工工单', kind: 'handoffs', count: items.length, columns: ['工单 / 诉求', '优先级', '状态', '提交时间', '处理'], rows: items.map((item) => row({
-    key: `handoff-${item.id}`, kind: 'handoffs', title: item.summary || item.reason_label || '待人工咨询', subtitle: `${item.ticket_no} · ${CHANNEL[item.channel] || '其他渠道'} · ${item.user_label || '匿名'}`, urgent: item.priority === 'urgent',
+  return board({ title: '待人工工单', kind: 'handoffs', count: items.length, tools: button('handoff-export', `${icon('download')}<span>导出台账</span>`), columns: ['工单 / 诉求', '优先级', '状态', '提交时间', '处理'], rows: items.map((item) => row({
+    key: `handoff-${item.id}`, kind: 'handoffs', title: `${item.request_type && item.request_type !== 'consult' ? `[${item.request_type_label || item.request_type}] ` : ''}${item.summary || item.reason_label || '待人工咨询'}`, subtitle: `${item.ticket_no} · ${CHANNEL[item.channel] || '其他渠道'} · ${item.user_label || '匿名'}${item.precheck_note ? ` · ${item.precheck_note}` : ''}`, urgent: item.priority === 'urgent',
     cells: [badge(item.priority === 'urgent' ? '紧急' : '正常', item.priority === 'urgent' ? 'red' : 'slate'), status(item.status, HANDOFF_STATUS), time(item.created_at)],
     actions: (item.status === 'pending' ? button('handoff-claim', '认领', idAttr(item.id)) : '') + button('handoff-reply', '回复', `${idAttr(item.id)} data-ticket="${esc(item.ticket_no)}"`, true),
-    detail: fields([['工单号', item.ticket_no], ['咨询原因', item.reason_label], ['联系方式', item.contact || '未提供'], ['负责人', item.assignee_id || '未认领'], ['提交时间', fmtDateTime(item.created_at)], ['首次回复', item.first_response_at ? fmtDateTime(item.first_response_at) : '待回复']]) + paragraph('诉求摘要', item.summary) + paragraph('处理结果', item.resolution) + `<div class="desk-detail-actions">${button('handoff-resolve', '标记解决', idAttr(item.id))}${button('handoff-copy', '复制单号', `data-ticket="${esc(item.ticket_no)}"`)}</div>`,
+    detail: fields([['工单号', item.ticket_no], ['事务类型', item.request_type_label || '一般人工咨询'], ['咨询原因', item.reason_label], ['联系方式', item.contact || '未提供'], ['负责人', item.assignee_id || '未认领'], ['提交时间', fmtDateTime(item.created_at)], ['首次回复', item.first_response_at ? fmtDateTime(item.first_response_at) : '待回复']]) + paragraph('合规预检', item.precheck_note) + handoffPayloadHtml(item) + paragraph('诉求摘要', item.summary) + (item.oa_summary ? `<section class="desk-detail-section"><h4>OA / 系统录入摘要</h4><pre class="desk-oa-box">${esc(item.oa_summary)}</pre></section>` : '') + paragraph('处理结果', item.resolution) + `<div class="desk-detail-actions">${item.oa_summary ? button('handoff-copy-oa', '复制 OA 摘要', idAttr(item.id), true) : ''}${item.distilled_page_id ? button('open-wiki-page', '查看沉淀词条', `data-page-id="${esc(item.distilled_page_id)}"`) : (item.first_response_at || item.resolution ? button('handoff-distill', '沉淀为词条', idAttr(item.id)) : '')}${button('handoff-resolve', '标记解决', idAttr(item.id))}${button('handoff-copy', '复制单号', `data-ticket="${esc(item.ticket_no)}"`)}</div>`,
   })).join(''), empty: '暂无待处理工单', footer: `已结束 ${state.handoffs.length - items.length} 条 · 紧急工单优先，按学校服务时限处理` });
 }
 function crisisHtml(state) {

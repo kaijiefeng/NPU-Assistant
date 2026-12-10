@@ -67,6 +67,7 @@ _URL_RE = re.compile(
 _URL_TRAILING_CHARS = ".,;:!?)]}>'\"，。；：！？、）】》」』"
 
 _IMPORT_COMMANDS = ("#入库", "#收录")
+_NOTE_COMMANDS = ("#记住", "#勘误")
 _STATUS_COMMAND = "#状态"
 _HELP_COMMAND = "#帮助"
 
@@ -296,6 +297,9 @@ def _parse_command(text: str) -> tuple[str, str] | None:
     for command in _IMPORT_COMMANDS:
         if cleaned.startswith(command):
             return "import", cleaned[len(command):].strip()
+    for command in _NOTE_COMMANDS:
+        if cleaned.startswith(command):
+            return "note", cleaned[len(command):].strip()
     if cleaned == _STATUS_COMMAND or cleaned.startswith(_STATUS_COMMAND + " "):
         return "status", ""
     if cleaned == _HELP_COMMAND or cleaned.startswith(_HELP_COMMAND + " "):
@@ -417,8 +421,9 @@ def _status_text() -> str:
 
 def _help_text(user_id: str = "", admin_configured: bool = False) -> str:
     lines = [
-        "【机器人收录命令（仅管理员）】",
+        "【机器人收录与微知识命令（仅管理员）】",
         "• 直接发送链接，或「#入库 <链接>」「#收录 <链接>」：抓取网页并编译为 Wiki 词条",
+        "• #记住 <内容> / #勘误 <内容>：一句话秒级记入临时通知或勘误（支持“有效期至 YYYY-MM-DD”）",
         "• #状态：查看版本、Wiki 词条数、源文件数、默认模型与最近构建状态",
         "• #帮助：显示本说明",
         "说明：非管理员发送链接将按普通问题回答；公众号会先回复“已开始收录”，稍后到 Wiki 查看结果。",
@@ -623,6 +628,22 @@ def _handle_admin_message(message: IncomingMessage, config_data: dict) -> str | 
             return COMMAND_RESTRICTED_REPLY
         if kind == "status":
             return _status_text()
+        if kind == "note":
+            if not argument:
+                return "请附上要记住或勘误的内容，例如：#记住 东区澡堂本周维修，有效期至 2026-12-20"
+            from . import wiki_builder
+
+            try:
+                page = wiki_builder.upsert_micro_note(
+                    argument,
+                    source_channel=message.channel,
+                    author=message.user_label or message.user_id or "bot-admin",
+                )
+                exp = f"（有效期至 {page['expires_at']}）" if page.get("expires_at") else ""
+                verb = "已新增" if page.get("created") else "已更新"
+                return f"{verb}微知识词条《{page.get('title')}》{exp}，学生现在提问即可命中。"
+            except ValueError as exc:
+                return f"记录失败：{exc}"
         # 收录命令：#入库 / #收录
         if not import_enabled:
             return IMPORT_DISABLED_REPLY

@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ELI5 技术设计报告 · 安全兜底、隐私脱敏、时效与韧性基线</title>
+<style>
+  :root {
+    --bg: #f5f7fb; --card: #ffffff; --ink: #0f172a; --ink-2: #334155; --muted: #64748b; --line: #e2e8f0;
+    --red: #be123c; --red-soft: #fff1f2; --blue: #1d4ed8; --blue-soft: #eff6ff;
+    --green: #0f766e; --green-soft: #f0fdfa; --amber: #b45309; --amber-soft: #fffbeb;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: var(--sans); color: var(--ink); background: var(--bg); line-height: 1.7; }
+  .topbar { position: sticky; top: 0; z-index: 20; background: rgba(255,255,255,0.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 0 24px; }
+  .topbar-inner { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 58px; flex-wrap: wrap; }
+  .brand { font-weight: 700; font-size: 15px; color: var(--ink); text-decoration: none; display: flex; align-items: center; gap: 10px; }
+  .brand-badge { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: linear-gradient(135deg, #be123c, #e11d48); color: #fff; font-weight: 800; font-size: 14px; }
+  .nav-links { display: flex; gap: 12px; flex-wrap: wrap; }
+  .nav-links a { color: var(--ink-2); text-decoration: none; font-size: 13px; font-weight: 500; padding: 6px 10px; border-radius: 8px; }
+  .nav-links a:hover { background: var(--blue-soft); color: var(--blue); }
+  .hero { background: linear-gradient(135deg, #4c0519 0%, #881337 55%, #be123c 100%); color: #fff; padding: 48px 0 42px; }
+  .eyebrow { display: inline-block; padding: 4px 12px; border-radius: 999px; background: rgba(255,255,255,0.14); font-size: 12px; margin-bottom: 12px; }
+  .hero h1 { margin: 0 0 10px; font-size: clamp(26px, 4vw, 36px); line-height: 1.25; }
+  .hero p.lead { margin: 0; max-width: 780px; color: #ffe4e6; font-size: 15.5px; }
+  main { padding: 32px 0 60px; }
+  section.block { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 28px; margin-bottom: 24px; box-shadow: 0 4px 18px rgba(15,23,42,0.04); }
+  .sec-tag { display: inline-block; font-size: 11.5px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: var(--red-soft); color: var(--red); margin-bottom: 8px; }
+  .sec-tag.blue { background: var(--blue-soft); color: var(--blue); }
+  .sec-tag.amber { background: var(--amber-soft); color: var(--amber); }
+  .sec-tag.green { background: var(--green-soft); color: var(--green); }
+  h2 { margin: 0 0 10px; font-size: 21px; }
+  p { margin: 0 0 12px; color: var(--ink-2); }
+  .eli5-box { background: #fff8f9; border-left: 4px solid var(--red); border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 14px 0 18px; }
+  .eli5-box.blue { border-left-color: var(--blue); background: #f8fafc; }
+  .eli5-box.amber { border-left-color: var(--amber); background: #fffcf2; }
+  .eli5-box.green { border-left-color: var(--green); background: #f3fbf9; }
+  .eli5-title { font-weight: 700; color: var(--ink); margin-bottom: 4px; font-size: 14px; }
+  .diagram-card { border: 1px solid var(--line); border-radius: 14px; background: #fcfdff; padding: 16px; margin: 16px 0 20px; overflow-x: auto; }
+  .diagram-caption { font-size: 12.5px; color: var(--muted); text-align: center; margin-top: 8px; }
+  svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+  code { font-family: var(--mono); font-size: 12.5px; background: #f1f5f9; padding: 2px 6px; border-radius: 6px; color: #0f172a; }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13.5px; }
+  th, td { border: 1px solid var(--line); padding: 9px 12px; text-align: left; vertical-align: top; }
+  th { background: #f8fafc; font-weight: 700; }
+  ul { margin: 6px 0 12px; padding-left: 20px; color: var(--ink-2); }
+  li { margin-bottom: 5px; }
+  footer { text-align: center; color: var(--muted); font-size: 12.5px; padding: 12px 0 36px; }
+</style>
+</head>
+<body>
+<nav class="topbar">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="#top"><span class="brand-badge">S</span><span>ELI5 · 安全、隐私、时效与运维基线</span></a>
+    <div class="nav-links">
+      <a href="#crisis">危机与隐私闸门</a>
+      <a href="#freshness">动态时效治理</a>
+      <a href="#auth">4 级权限与审计</a>
+      <a href="#breaker">队列与熔断告警</a>
+      <a href="campus-agent-evolution.html">← 演进报告</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <span class="eyebrow">设计文档 · ELI5（安全与稳定性底座）</span>
+    <h1>在调用大模型之前先保命、<br />入库之前先涂黑、读词条时看保质期</h1>
+    <p class="lead">
+      校园服务面对真实在校学生，安全与准确是底线。本文拆解危机拦截、隐私脱敏、读取期保质期派生、账号/CSRF 防护以及异步任务熔断设计。
+    </p>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="block" id="crisis">
+    <span class="sec-tag">1 · 危机先于模型 + 双向隐私防线</span>
+    <h2>如果学生发来极度危险的话，或来套取别人成绩怎么办？</h2>
+    <div class="eli5-box">
+      <div class="eli5-title">🧒 ELI5 类比：安检门就在大门最前面，根本不排队等大模型</div>
+      <p style="margin:0">
+        只要检测到轻生、暴力、诈骗、突发急症等危机词（同时排除“心理健康讲座海报怎么写”这种宣传语境），<strong>系统立刻在 1 毫秒内拉响警报</strong>：不叫大模型废话，直接弹出 110/120 与心理中心电话，同时自动建加急工单并异步发 Webhook 通知值班老师。<br/>
+        同样地，问“某同学学号/成绩/录取名单”直接由 <code>privacy.py</code> 原地拒答；上传文件或工单沉淀入库前，<code>redaction.py</code> 先拦截成绩名单表格，再把个人手机号/身份证/私人邮箱涂黑，只放行 Campus Pack 允许的办公邮箱和座机。
+      </p>
+    </div>
+
+    <div class="diagram-card">
+      <svg viewBox="0 0 940 140" width="940" height="140" xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">
+        <defs>
+          <marker id="arrS" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#be123c" />
+          </marker>
+        </defs>
+        <rect x="14" y="40" width="130" height="60" rx="10" fill="#f8fafc" stroke="#94a3b8"/>
+        <text x="79" y="74" text-anchor="middle" font-size="12.5" font-weight="700">学生提问</text>
+
+        <rect x="180" y="25" width="205" height="90" rx="10" fill="#fff1f2" stroke="#fda4af"/>
+        <text x="282" y="50" text-anchor="middle" font-size="12" font-weight="700" fill="#9f1239">第 1 关：handoff.detect_crisis</text>
+        <text x="282" y="70" text-anchor="middle" font-size="11" fill="#475569">规则优先，排除负面讲座语境</text>
+        <text x="282" y="90" text-anchor="middle" font-size="11" fill="#9f1239">命中→急救卡+紧急工单+Webhook</text>
+
+        <rect x="422" y="25" width="215" height="90" rx="10" fill="#fffbeb" stroke="#fcd34d"/>
+        <text x="529" y="50" text-anchor="middle" font-size="12" font-weight="700" fill="#92400e">第 2 关：privacy.py</text>
+        <text x="529" y="70" text-anchor="middle" font-size="11" fill="#475569">识别学号/身份证/成绩单查询</text>
+        <text x="529" y="90" text-anchor="middle" font-size="11" fill="#92400e">命中→确定性拒绝，不调检索/LLM</text>
+
+        <rect x="674" y="25" width="245" height="90" rx="10" fill="#f0fdfa" stroke="#5eead4"/>
+        <text x="796" y="50" text-anchor="middle" font-size="12" font-weight="700" fill="#115e59">第 3 关：安全进入 Wiki 问答</text>
+        <text x="796" y="70" text-anchor="middle" font-size="11" fill="#475569">寒暄分流 / 非校园拒答 / Wiki 导航</text>
+        <text x="796" y="90" text-anchor="middle" font-size="11" fill="#115e59">词条正文已由 redaction 提前涂黑</text>
+
+        <line x1="144" y1="70" x2="178" y2="70" stroke="#be123c" stroke-width="1.5" marker-end="url(#arrS)"/>
+        <line x1="385" y1="70" x2="420" y2="70" stroke="#be123c" stroke-width="1.5" marker-end="url(#arrS)"/>
+        <line x1="637" y1="70" x2="672" y2="70" stroke="#be123c" stroke-width="1.5" marker-end="url(#arrS)"/>
+      </svg>
+      <div class="diagram-caption">图 1：问答侧三道前置安全防线</div>
+    </div>
+  </section>
+
+  <section class="block" id="freshness">
+    <span class="sec-tag amber">2 · 动态时效治理（freshness.py）</span>
+    <h2>去年录入的奖学金通知，今年自动过时了吗？</h2>
+    <div class="eli5-box amber">
+      <div class="eli5-title">🧒 ELI5 类比：不写死“已过期”，而是每次看表现算保质期</div>
+      <p style="margin:0">
+        如果把“fresh/expired”状态写死在数据库里，没人每天半夜去扫表更新，时间一长全都是假数据。
+        所以 <code>freshness.py</code> 的设计是<strong>“读取时现算”</strong>：数据库只存<code>发布/生效/失效/核对日期</code>和<code>适用学年</code>，每次加载词条或回答前对照今天日期现算保质期——一旦过期自动降权让新通知顶上；实在没有新替代品时，也在回答最开头贴一条醒目的黄色过期警告。
+      </p>
+    </div>
+    <table>
+      <thead><tr><th>时效状态</th><th>判定条件</th><th>对问答与检索的影响</th></tr></thead>
+      <tbody>
+        <tr><td><code>fresh</code> 最新</td><td>有日期元数据且未超核对周期、未过期</td><td>导航正常加权（<code>navigation_boost</code>），优先被选中</td></tr>
+        <tr><td><code>aging</code> 待核对</td><td>距上次核对（<code>verified_at</code>）超过 90 天</td><td>可正常回答，提示后台复核</td></tr>
+        <tr><td><code>stale</code> 可能过时</td><td>超过 <code>freshness_stale_days</code>（默认 180 天）或适用学年早于当前学年</td><td>导航降权，回答前自动插入“可能不是最新”提示</td></tr>
+        <tr><td><code>expired</code> 已过期</td><td><code>expires_at</code> 早于今天</td><td>当存在其他有效候选时自动排除；孤本时才带红牌警告作答</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="block" id="auth">
+    <span class="sec-tag blue">3 · 账号权限、CSRF 与安全边界（auth.py + main.py）</span>
+    <h2>纯 SQLite 无外部鉴权服务，怎么防越权和跨站伪造？</h2>
+    <ul>
+      <li><strong>4 级角色体系</strong>：<code>super_admin</code>（全权限 + <code>ops:manage</code>）、<code>admin</code>（内容/设置/模型/机器人/服务台）、<code>counselor</code>（服务台/工单处理，不能乱改模型或删系统配置）、<code>viewer</code>（只读）；未配账号且未设 <code>NPU_ADMIN_TOKEN</code> 时仅允许本机回环访问演示，对外监听默认 fail-closed 拒绝启动。</li>
+      <li><strong>密码与会话加固</strong>：口令使用 stdlib PBKDF2-HMAC-SHA256（26 万次迭代 + 16 字节随机盐）；浏览器登录签发 <code>HttpOnly</code> 会话 Cookie（服务端只存 SHA-256 摘要，改密/停用立即吊销旧会话），写操作强制校验 <code>X-CSRF-Token</code>。</li>
+      <li><strong>全量写审计</strong>：<code>main.py</code> 中间件对所有已认证写请求写入 <code>audit_log</code>，且模型/机器人/连接器密钥在返回接口前一律脱敏。</li>
+    </ul>
+  </section>
+
+  <section class="block" id="breaker">
+    <span class="sec-tag green">4 · 异步任务队列与模型熔断（jobs.py + llm.py）</span>
+    <h2>大文件上传卡死网页、上游大模型抽风怎么办？</h2>
+    <ul>
+      <li><strong>SQLite 原子抢占队列</strong>（<code>jobs.py</code> + <code>scripts/job_worker.py</code>）：上传、重编译、目录扫描、找备选、订阅检查均返回 <code>202 + job_id</code> 后台执行；支持多 worker 用 <code>UPDATE ... WHERE status='queued'</code> 抢占不冲突，服务意外重启时自动把遗留 <code>running</code> 任务恢复或标记中断可重试。</li>
+      <li><strong>重试与熔断保护</strong>（<code>llm.py</code>）：网络超时/429/5xx 自动退避重试；同一 Provider 连续失败达阈值（默认 3 次）触发熔断冷却 60 秒并生成一条 <code>system_alerts</code> 告警，避免每个学生请求都苦等 60 秒超时；流式已输出正文的请求不再重放，避免字句重复拼接。</li>
+    </ul>
+  </section>
+</main>
+
+<footer>NPU-Assistant · ELI5 设计文档 · <code>docs/eli5/safety-privacy-freshness.html</code></footer>
+</body>
+</html>

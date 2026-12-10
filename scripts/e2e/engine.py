@@ -364,6 +364,9 @@ async def run_scenario(
         known_issues=scenario_obj.known_issues,
     )
     try:
+        # 每个场景独立事件队列与默认桌面视口，防止前序场景的容错错误或手机视口污染后续场景
+        browser.clear_events()
+        await browser.set_viewport(1440, 960, mobile=False)
         await asyncio.wait_for(scenario_obj.fn(context), timeout=300)
         context.gate()
     except asyncio.TimeoutError:

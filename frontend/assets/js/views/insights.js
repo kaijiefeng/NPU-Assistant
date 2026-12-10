@@ -5,12 +5,15 @@
  * 数据来自 /api/insights/*；需登录账号或管理令牌。
  */
 import {
+  applyGapAlias,
   claimHandoff,
   checkSubscription,
   collectGapSuggestion,
   collectSubscription,
   createSubscription,
   deleteSubscription,
+  distillHandoff,
+  exportHandoffsCsv,
   getFreshness,
   getInsightsOverview,
   getJob,
@@ -28,6 +31,7 @@ import {
   toggleSubscription,
   updateCrisisStatus,
   updateFeedbackStatus,
+  verifyGap,
 } from '../api.js';
 import { confirmDialog, copyText, esc, icon, loadingHtml, openModal, setButtonBusy, toast } from '../ui.js';
 import { renderServiceDesk } from './insights-board.js';
@@ -53,6 +57,7 @@ function openReplyModal(id, ticketNo, reload) {
       <span class="field-label">回复内容</span>
       <textarea class="input" name="content" rows="5" maxlength="4000" placeholder="例如：截止时间是本周五 17:00，请把材料交到学院办公室 302。"></textarea>
     </label>
+    <label class="checklist-item"><input type="checkbox" name="distill" checked /><span>同时脱敏沉淀为知识库词条草稿（待校对）</span></label>
     <p class="muted">回复会出现在学生的对话里，并更新工单状态。</p>`;
   const footer = document.createElement('div');
   footer.className = 'modal-actions';
@@ -69,6 +74,7 @@ function openReplyModal(id, ticketNo, reload) {
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     const content = form.querySelector('textarea').value.trim();
+    const shouldDistill = Boolean(form.querySelector('[name="distill"]')?.checked);
     if (!content) {
       toast('请填写回复内容', 'warning');
       return;
@@ -78,8 +84,17 @@ function openReplyModal(id, ticketNo, reload) {
     setButtonBusy(button, true, '发送中…');
     try {
       await replyHandoff(id, { content });
+      if (shouldDistill) {
+        try {
+          const distilled = await distillHandoff(id, {});
+          toast(`已回复学生，并沉淀草稿词条《${distilled?.page?.title || ''}》`, 'success');
+        } catch {
+          toast('已回复学生（词条沉淀跳过）', 'info');
+        }
+      } else {
+        toast('已回复学生', 'success');
+      }
       modal.close();
-      toast('已回复学生', 'success');
       await reload();
     } catch (err) {
       toast(err?.message || '回复失败', 'error');
@@ -339,6 +354,25 @@ export function mount(root, options = {}) {
       case 'handoff-copy':
         copyText(trigger.dataset.ticket || '').then((ok) => toast(ok ? '单号已复制' : '复制失败，请手动选择', ok ? 'success' : 'warning'));
         break;
+      case 'handoff-copy-oa': {
+        const ticket = state.handoffs.find((item) => item.id === trigger.dataset.id);
+        copyText(ticket?.oa_summary || '').then((ok) => toast(ok ? '已复制标准化摘要，可直接粘贴到校内系统' : '复制失败，请手动复制', ok ? 'success' : 'warning'));
+        break;
+      }
+      case 'handoff-export':
+        exportHandoffsCsv({ days: 90 }).then((csv) => {
+          const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `handoff-tickets-${new Date().toISOString().slice(0, 10)}.csv`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          toast('已导出工单台账 CSV', 'success');
+        }).catch((err) => toast(err?.message || '导出失败', 'error'));
+        break;
       case 'crisis-status':
         runAction(
           () => updateCrisisStatus(trigger.dataset.id, {
@@ -380,6 +414,24 @@ export function mount(root, options = {}) {
         break;
       case 'sub-ignore':
         runAction(() => ignoreSubscription(trigger.dataset.id, { url: trigger.dataset.url }), '已忽略该条', trigger);
+        break;
+      case 'handoff-distill':
+        runAction(
+          () => distillHandoff(trigger.dataset.id, {}),
+          '已脱敏沉淀为词条草稿（可在知识库管理校对发布）', trigger,
+        );
+        break;
+      case 'gap-alias':
+        runAction(
+          () => applyGapAlias(trigger.dataset.id, {}),
+          '已补充词条别名并完成回归命中验证', trigger,
+        );
+        break;
+      case 'gap-verify':
+        runAction(
+          () => verifyGap(trigger.dataset.id),
+          '已完成回归命中验证', trigger,
+        );
         break;
       case 'gap-resolve':
         runAction(() => resolveGap(trigger.dataset.id, { note: '服务台标记已解决' }), '缺口已标记解决', trigger);

@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ELI5 技术设计报告 · LLM Wiki 核心引擎（无向量库架构）</title>
+<style>
+  :root {
+    --bg: #f5f7fb; --card: #ffffff; --ink: #0f172a; --ink-2: #334155; --muted: #64748b; --line: #e2e8f0;
+    --blue: #1d4ed8; --blue-soft: #eff6ff; --green: #0f766e; --green-soft: #f0fdfa;
+    --amber: #b45309; --amber-soft: #fffbeb; --violet: #6d28d9; --violet-soft: #f5f3ff;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; font-family: var(--sans); color: var(--ink); background: var(--bg); line-height: 1.7; }
+  .topbar { position: sticky; top: 0; z-index: 20; background: rgba(255,255,255,0.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 0 24px; }
+  .topbar-inner { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 58px; flex-wrap: wrap; }
+  .brand { font-weight: 700; font-size: 15px; color: var(--ink); text-decoration: none; display: flex; align-items: center; gap: 10px; }
+  .brand-badge { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: linear-gradient(135deg, #0284c7, #1d4ed8); color: #fff; font-weight: 800; font-size: 14px; }
+  .nav-links { display: flex; gap: 12px; flex-wrap: wrap; }
+  .nav-links a { color: var(--ink-2); text-decoration: none; font-size: 13px; font-weight: 500; padding: 6px 10px; border-radius: 8px; }
+  .nav-links a:hover { background: var(--blue-soft); color: var(--blue); }
+  .hero { background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 55%, #0284c7 100%); color: #fff; padding: 48px 0 42px; }
+  .eyebrow { display: inline-block; padding: 4px 12px; border-radius: 999px; background: rgba(255,255,255,0.14); font-size: 12px; margin-bottom: 12px; }
+  .hero h1 { margin: 0 0 10px; font-size: clamp(26px, 4vw, 36px); line-height: 1.25; }
+  .hero p.lead { margin: 0; max-width: 780px; color: #dbeafe; font-size: 15.5px; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin-top: 24px; }
+  .kpi { background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.18); border-radius: 14px; padding: 14px 16px; }
+  .kpi strong { display: block; font-size: 22px; }
+  .kpi span { font-size: 12.5px; color: #cbd5e1; }
+  main { padding: 32px 0 60px; }
+  section.block { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 28px; margin-bottom: 24px; box-shadow: 0 4px 18px rgba(15,23,42,0.04); }
+  .sec-tag { display: inline-block; font-size: 11.5px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: var(--blue-soft); color: var(--blue); margin-bottom: 8px; }
+  .sec-tag.green { background: var(--green-soft); color: var(--green); }
+  .sec-tag.amber { background: var(--amber-soft); color: var(--amber); }
+  h2 { margin: 0 0 10px; font-size: 21px; }
+  h3 { margin: 20px 0 8px; font-size: 16px; }
+  p { margin: 0 0 12px; color: var(--ink-2); }
+  .eli5-box { background: #f8fafc; border-left: 4px solid var(--blue); border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 14px 0 18px; }
+  .eli5-box.green { border-left-color: var(--green); background: #f3fbf9; }
+  .eli5-box.amber { border-left-color: var(--amber); background: #fffcf2; }
+  .eli5-title { font-weight: 700; color: var(--ink); margin-bottom: 4px; font-size: 14px; }
+  .diagram-card { border: 1px solid var(--line); border-radius: 14px; background: #fcfdff; padding: 16px; margin: 16px 0 20px; overflow-x: auto; }
+  .diagram-caption { font-size: 12.5px; color: var(--muted); text-align: center; margin-top: 8px; }
+  svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+  code { font-family: var(--mono); font-size: 12.5px; background: #f1f5f9; padding: 2px 6px; border-radius: 6px; color: #0f172a; }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13.5px; }
+  th, td { border: 1px solid var(--line); padding: 9px 12px; text-align: left; vertical-align: top; }
+  th { background: #f8fafc; font-weight: 700; }
+  ul { margin: 6px 0 12px; padding-left: 20px; color: var(--ink-2); }
+  li { margin-bottom: 5px; }
+  footer { text-align: center; color: var(--muted); font-size: 12.5px; padding: 12px 0 36px; }
+</style>
+</head>
+<body>
+<nav class="topbar">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="#top"><span class="brand-badge">W</span><span>ELI5 · LLM Wiki 核心引擎</span></a>
+    <div class="nav-links">
+      <a href="#why-wiki">为什么不用向量库</a>
+      <a href="#compile">编译与来源锚点</a>
+      <a href="#navigate">三层快速导航</a>
+      <a href="#fallback">双层引用与联网兜底</a>
+      <a href="campus-agent-evolution.html">← 演进报告（Batch A–D）</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <span class="eyebrow">设计文档 · ELI5（核心原理 + 实现细节）</span>
+    <h1>为什么不用 Embedding 和向量数据库，<br />反而能做到 50ms 检索 + 100% 原文可核对？</h1>
+    <p class="lead">
+      拆解 NPU-Assistant 最底层的知识引擎：把“上传时碎纸机切 chunk”改成“上传时由大模型先读一遍、编成带索引和原文摘录的百科词条”。
+    </p>
+    <div class="kpi-grid">
+      <div class="kpi"><strong>1 个 LLM</strong><span>编译/选页/回答/裁判全共用</span></div>
+      <div class="kpi"><strong>10 种格式</strong><span>md/pdf/docx/doc/xlsx/html/OCR</span></div>
+      <div class="kpi"><strong>~50 ms</strong><span>3,477 词条三层缓存检索耗时</span></div>
+      <div class="kpi"><strong>离线可跑</strong><span>自带 wiki_seed.json 预编译快照</span></div>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="block" id="why-wiki">
+    <span class="sec-tag">1 · 设计取舍</span>
+    <h2>经典 RAG vs. 本项目的 LLM Wiki</h2>
+    <div class="eli5-box">
+      <div class="eli5-title">🧒 ELI5 类比：碎纸机找零碎 vs. 整理好的“百科全书 + 目录”</div>
+      <p style="margin:0">
+        传统 RAG 像把《学生手册》扔进碎纸机切成几千张小纸条（chunk），学生提问时靠相似度抓出 5 张碎纸拼给大模型——经常上下文断章取义，还要配 Embedding 模型、向量库和重排模型。<br/>
+        <strong>LLM Wiki</strong> 的做法正好相反：<strong>文件刚上传时，就让大模型当一次“知识编辑”</strong>，把几千字的通知提炼成人类也能看懂、能手工修改的<strong>百科词条（Wiki Page）</strong>，并且每条都钉死“来自哪个文件第几章哪一句话”。以后学生提问，先翻目录找 1–3 个词条整篇读完再回答，自然准得多、配置也只要一个 API Key！
+      </p>
+    </div>
+
+    <div class="diagram-card">
+      <svg viewBox="0 0 940 210" width="940" height="210" xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">
+        <rect x="16" y="18" width="430" height="174" rx="12" fill="#fff1f2" stroke="#fda4af"/>
+        <text x="231" y="44" text-anchor="middle" font-size="13" font-weight="700" fill="#9f1239">传统 RAG（切片 + 向量库）</text>
+        <text x="36" y="74" font-size="12" fill="#334155">1. 文档机械切块（500字一段），表格/上下文常被腰斩</text>
+        <text x="36" y="98" font-size="12" fill="#334155">2. 需同时维护 Embedding + 向量库 + Rerank + LLM</text>
+        <text x="36" y="122" font-size="12" fill="#334155">3. 召回的切片难读、不能直接让辅导员手工改一句错别字</text>
+        <text x="36" y="146" font-size="12" fill="#334155">4. 新通知来了只追加切片，新旧规定打架</text>
+
+        <rect x="494" y="18" width="430" height="174" rx="12" fill="#f0fdfa" stroke="#5eead4"/>
+        <text x="709" y="44" text-anchor="middle" font-size="13" font-weight="700" fill="#115e59">本项目 LLM Wiki（编译一次、阅读多次）</text>
+        <text x="514" y="74" font-size="12" fill="#334155">1. 上传即由 LLM 编译为结构化词条，同主题自动合并去重</text>
+        <text x="514" y="98" font-size="12" fill="#334155">2. 只需 1 个 LLM + SQLite，无外部向量服务</text>
+        <text x="514" y="122" font-size="12" fill="#334155">3. 词条人类可读、后台可编辑，带逐字来源锚点（可核对）</text>
+        <text x="514" y="146" font-size="12" fill="#334155">4. 冲突时自动保留引用警告，且可离线用快照演示</text>
+      </svg>
+      <div class="diagram-caption">图 1：为什么本项目坚持“无向量库”架构</div>
+    </div>
+  </section>
+
+  <section class="block" id="compile">
+    <span class="sec-tag green">2 · 编译流水线（源文件 → 词条）</span>
+    <h2>上传一份 PDF/Word 后，后台到底干了什么？</h2>
+    <div class="eli5-box green">
+      <div class="eli5-title">🧒 ELI5 类比：给书贴书签 + 防造假质检员</div>
+      <p style="margin:0">
+        文件进来先由“拆书机”（<code>parsing.py</code>）拆成带章节标题的段落，每最多 3500 字打成一个包交给大模型编辑成 1–3 个词条。最绝的是后面有个<strong>“打假质检员”</strong>：大模型交出来的原文摘录（<code>source_quote</code>），系统必须去原文件里逐字核对找得到才放行，如果模型自己瞎编了一句，质检员立刻换成原文开头的真实文字！
+      </p>
+    </div>
+
+    <div class="diagram-card">
+      <svg viewBox="0 0 960 155" width="960" height="155" xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">
+        <defs>
+          <marker id="arrW" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e" />
+          </marker>
+        </defs>
+        <rect x="12" y="34" width="150" height="82" rx="10" fill="#f8fafc" stroke="#94a3b8"/>
+        <text x="87" y="60" text-anchor="middle" font-size="12" font-weight="700">parsing.py</text>
+        <text x="87" y="80" text-anchor="middle" font-size="11" fill="#475569">10 格式解析</text>
+        <text x="87" y="98" text-anchor="middle" font-size="10.5" fill="#64748b">含 legacy-doc / OCR</text>
+
+        <rect x="192" y="34" width="155" height="82" rx="10" fill="#f0fdfa" stroke="#5eead4"/>
+        <text x="269" y="60" text-anchor="middle" font-size="12" font-weight="700">build_units()</text>
+        <text x="269" y="80" text-anchor="middle" font-size="11" fill="#475569">按标题聚 ≤3500 字</text>
+        <text x="269" y="98" text-anchor="middle" font-size="10.5" fill="#64748b">先经 redaction 脱敏</text>
+
+        <rect x="378" y="34" width="170" height="82" rx="10" fill="#eff6ff" stroke="#93c5fd"/>
+        <text x="463" y="60" text-anchor="middle" font-size="12" font-weight="700">LLM 编译 JSON</text>
+        <text x="463" y="80" text-anchor="middle" font-size="11" fill="#475569">每单元 1–3 词条</text>
+        <text x="463" y="98" text-anchor="middle" font-size="10.5" fill="#64748b">失败降级 needs_review</text>
+
+        <rect x="578" y="34" width="170" height="82" rx="10" fill="#fffbeb" stroke="#fcd34d"/>
+        <text x="663" y="60" text-anchor="middle" font-size="12" font-weight="700">校验 &amp; 去重合并</text>
+        <text x="663" y="80" text-anchor="middle" font-size="11" fill="#475569">source_quote 逐字核对</text>
+        <text x="663" y="98" text-anchor="middle" font-size="10.5" fill="#64748b">命中 slug/别名→LLM merge</text>
+
+        <rect x="778" y="34" width="170" height="82" rx="10" fill="#dcfce7" stroke="#22c55e"/>
+        <text x="863" y="60" text-anchor="middle" font-size="12" font-weight="700">SQLite 落库</text>
+        <text x="863" y="80" text-anchor="middle" font-size="11" fill="#475569">wiki_pages + sources</text>
+        <text x="863" y="98" text-anchor="middle" font-size="10.5" fill="#64748b">related 链接 + wiki_builds</text>
+
+        <line x1="162" y1="75" x2="190" y2="75" stroke="#0f766e" stroke-width="1.5" marker-end="url(#arrW)"/>
+        <line x1="347" y1="75" x2="376" y2="75" stroke="#0f766e" stroke-width="1.5" marker-end="url(#arrW)"/>
+        <line x1="548" y1="75" x2="576" y2="75" stroke="#0f766e" stroke-width="1.5" marker-end="url(#arrW)"/>
+        <line x1="748" y1="75" x2="776" y2="75" stroke="#0f766e" stroke-width="1.5" marker-end="url(#arrW)"/>
+      </svg>
+      <div class="diagram-caption">图 2：文档解析、分单元编译、逐字摘录校验与去重合并流水线</div>
+    </div>
+
+    <h3>关键技术实现细节</h3>
+    <ul>
+      <li><strong>多格式懒加载解析</strong>（<code>parsing.py</code>）：支持 <code>.md/.txt/.pdf/.docx/.doc/.xlsx/.csv/.json/.html</code>；其中 <code>.doc</code> 使用纯 Python <code>legacy-doc</code>，扫描 PDF 可用 PyMuPDF + RapidOCR 离线脚本识别。所有解析上限（如 PDF 800 页、Excel 每表 3000 行）防内存打爆。</li>
+      <li><strong>容错与回滚保护</strong>（<code>wiki_builder.py</code>）：单个单元 JSON 解析失败重试 1 次，仍失败时生成原文兜底词条并标 <code>needs_review</code>（不让整篇文档报错中断）；单篇 <code>rebuild_document()</code> 先做 <code>snapshot_document_pages()</code>，若重建失败自动回滚恢复旧词条。</li>
+      <li><strong>独占与共享删除语义</strong>（<code>ingest.py</code> / <code>wiki.py</code>）：删除某份源文件时，只清理“所有来源都来自该文件”的独占词条；多个文件共同支撑的词条只摘除该文件对应的 <code>wiki_sources</code>，知识不误删。</li>
+    </ul>
+  </section>
+
+  <section class="block" id="navigate">
+    <span class="sec-tag amber">3 · 三层无向量导航（50ms 之谜）</span>
+    <h2>3,477 个词条里没有向量索引，怎么毫秒级选准词条？</h2>
+    <div class="eli5-box amber">
+      <div class="eli5-title">🧒 ELI5 类比：先看书名 → 再翻索引卡 → 实在找不到才请目录管理员</div>
+      <p style="margin:0">
+        学生一提问，系统不会傻傻地让大模型把 3,000 多篇词条全看一遍：
+        <strong>第 1 关（exact）</strong>看问题里有没有直接喊出词条名字或外号（比如“国奖”）；
+        <strong>第 2 关（keyword）</strong>用提前算好的词袋索引（标题×3、别名×3、标签×2、摘要×1）加 IDF 稀有词权重打分，0.34 分以上直接秒出结果；
+        <strong>第 3 关（LLM 选页）</strong>前两关都不确定时，才把浓缩目录（若超 12,000 字先按标签分组选 1–4 组，再组内选页）交给大模型挑出最匹配的 1–3 个 ID。
+      </p>
+    </div>
+
+    <h3>为什么原来 7.9 秒后来优化到 50 毫秒？</h3>
+    <ul>
+      <li><strong>三层内存缓存</strong>（<code>wiki_nav.py</code> + <code>freshness.py</code>）：早先每检索 1 次就要把 3,000+ 词条全量读库、逐页重新 <code>jieba</code> 分词并查 2 次数据库设置表算时效，导致耗时近 8 秒。</li>
+      <li>现在：<code>freshness._SETTING_CACHE</code> 缓存设置 30 秒；<code>wiki_nav._PAGES_CACHE</code> 缓存全量 <code>ready</code> 词条，<code>_TOKEN_CACHE</code> 预存分词集合。缓存键为 <code>(COUNT, MAX(updated_at), SUM(version), today)</code>——词条不改不重算、词条一改（哪怕同秒内）<code>SUM(version)</code> 变了立刻失效重建。</li>
+    </ul>
+  </section>
+
+  <section class="block" id="fallback">
+    <span class="sec-tag">4 · 双层引用、完整性判断与降级</span>
+    <h2>“不编造、可核对”在代码里是怎么兜底的？</h2>
+    <ul>
+      <li><strong>[n] 编号强对齐</strong>（<code>wiki_nav.attach_citations()</code>）：解析模型回答中的 <code>[1]</code>、<code>[2]</code>，剔除模型幻觉编造的越界编号；若模型忘了标编号则自动补全「参考词条」清单；若回答开头明确说“暂未收录/查不到”，<code>_clean_refusal_citations()</code> 自动剥除无效引用，防止“嘴上说没有，底下挂一堆链接”。</li>
+      <li><strong>完整性裁判 + 官网/公众号联网兜底</strong>（<code>counselor.py</code> + <code>remote_search.py</code>）：当规则槽位（时间/地点/金额/条件/联系方式等）或 LLM 裁判认为词条回答不完整、或 Wiki 完全未命中时，仅针对高校官网和官方公众号白名单做一次临时远程检索并追加摘要引用（不污染本地知识库）。</li>
+      <li><strong>无 Key 降级</strong>：如果未配置真实大模型（仅内置 <code>mock</code>）或上游超时熔断，<code>_extractive_reply()</code> 自动从选中词条抽取高相关原句拼成带 <code>[n]</code> 引用和文件下载链接的答复，保证服务永不 500。</li>
+    </ul>
+  </section>
+</main>
+
+<footer>NPU-Assistant · ELI5 设计文档 · <code>docs/eli5/llm-wiki-architecture.html</code></footer>
+</body>
+</html>

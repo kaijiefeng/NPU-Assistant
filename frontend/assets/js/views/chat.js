@@ -8,6 +8,7 @@ import {
   createHandoff,
   deleteConversation,
   getConversationMessages,
+  getHandoffTemplates,
   getHealth,
   getSettings,
   listConversations,
@@ -61,6 +62,15 @@ const state = {
   loadingConversation: false,
   lastFailedText: '',
   healthModel: '',
+  handoffTemplates: null,
+  studentProfile: (() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('npu_student_profile') || '{}');
+      return saved && typeof saved === 'object' ? saved : {};
+    } catch {
+      return {};
+    }
+  })(),
   // v0.2.0 RSI: message_id -> { rating, reason_code }
   feedback: {},
 };
@@ -285,6 +295,57 @@ function citationsHtml(citations, messageIndex) {
   return `<div class="citations">${rows}</div>`;
 }
 
+function safeHref(url) {
+  const clean = String(url || '').replace(/[\s\x00-\x1f\x7f]+/g, '').trim();
+  if (!clean) return '';
+  const lower = clean.toLowerCase();
+  if (lower.startsWith('http://') || lower.startsWith('https://')) return clean;
+  if (lower.startsWith('/') && !lower.startsWith('//')) return clean;
+  return '';
+}
+
+function cardsHtml(cards) {
+  if (!Array.isArray(cards) || !cards.length) return '';
+  return `<div class="action-cards">${cards
+    .map((card) => {
+      if (card?.kind === 'intake_trigger') {
+        return `<div class="action-card is-intake">
+          <div class="action-card-head">
+            <strong>${icon('sparkles')}<span>${esc(card.title || '快速办理事务')}</span></strong>
+            <button class="btn btn-xs btn-primary" type="button" data-action="intake-open" data-request-type="${esc(card.request_type || 'consult')}">${esc(card.action_label || '填写预审单')}</button>
+          </div>
+          ${card.summary ? `<p class="action-card-sub">${esc(card.summary)}</p>` : ''}
+        </div>`;
+      }
+      const ac = card?.action_card && typeof card.action_card === 'object' ? card.action_card : {};
+      const attachments = Array.isArray(card?.attachments) ? card.attachments : [];
+      const portalHref = safeHref(ac.portal_url);
+      const metaPills = [
+        ac.applicable_to ? `适用：${ac.applicable_to}` : '',
+        ac.deadline_text ? `时间：${ac.deadline_text}` : '',
+        ac.location ? `地点：${ac.location}` : '',
+        ac.office_hours ? `办公：${ac.office_hours}` : '',
+        ac.phone ? `电话：${ac.phone}` : '',
+      ].filter(Boolean);
+      const steps = Array.isArray(ac.steps) ? ac.steps : [];
+      const checklist = Array.isArray(ac.checklist) ? ac.checklist : [];
+      if (!metaPills.length && !steps.length && !checklist.length && !attachments.length && !portalHref) {
+        return '';
+      }
+      return `<div class="action-card">
+        <div class="action-card-head">
+          <strong>${icon('book')}<span>${esc(card.page_title || '办事指引')}</span></strong>
+          ${portalHref ? `<a class="btn btn-xs btn-ghost" href="${esc(portalHref)}" target="_blank" rel="noopener noreferrer">${icon('external')}<span>校内入口</span></a>` : ''}
+        </div>
+        ${metaPills.length ? `<div class="action-card-pills">${metaPills.map((t) => `<span class="chip-mono">${esc(t)}</span>`).join('')}</div>` : ''}
+        ${steps.length ? `<div class="action-card-block"><span class="action-card-label">办理步骤</span><ol class="action-card-steps">${steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol></div>` : ''}
+        ${checklist.length ? `<div class="action-card-block"><span class="action-card-label">材料清单（可勾选自查）</span><ul class="action-card-checklist">${checklist.map((item) => `<li><label class="checklist-item"><input type="checkbox" /><span>${esc(item)}</span></label></li>`).join('')}</ul></div>` : ''}
+        ${attachments.length ? `<div class="action-card-files">${attachments.map((file) => { const fHref = safeHref(file.url); return fHref ? `<a class="btn btn-xs btn-ghost" href="${esc(fHref)}" ${file.kind === 'download' ? 'download' : 'target="_blank" rel="noopener noreferrer"'}>${icon(file.kind === 'download' ? 'download' : 'external')}<span>${esc(file.title || '下载材料')}</span></a>` : ''; }).join('')}</div>` : ''}
+      </div>`;
+    })
+    .join('')}</div>`;
+}
+
 function messageHtml(message, index) {
   const role = message.role === 'user' ? 'user' : 'assistant';
   const who = role === 'user' ? '我' : initial(state.settings.counselor_name);
@@ -303,6 +364,7 @@ function messageHtml(message, index) {
       <div class="msg-bubble ${message.streaming ? 'is-streaming' : ''}">${renderContent(
         message.content || (message.streaming ? '正在整理回答…' : ''),
       )}</div>
+      ${cardsHtml(message.cards)}
       ${citationsHtml(message.citations, index)}
       ${feedbackBlockHtml(message.id)}
     </div>
@@ -361,6 +423,13 @@ export function mount(root) {
         </div>
       </header>
 
+      <div class="student-profile-bar" id="studentProfileBar">
+        <span class="profile-bar-label">我的身份：</span>
+        <button class="profile-chip ${state.studentProfile.degree === '本科生' ? 'is-active' : ''}" type="button" data-action="set-degree" data-value="本科生">本科生</button>
+        <button class="profile-chip ${state.studentProfile.degree === '研究生' ? 'is-active' : ''}" type="button" data-action="set-degree" data-value="研究生">研究生</button>
+        <span id="profileCampusGroup" class="profile-campus-group"></span>
+      </div>
+
       <div class="chat-scroll" id="chatScroll">
         <div class="chat-messages" id="messageList"></div>
       </div>
@@ -390,6 +459,30 @@ export function mount(root) {
   const chatError = root.querySelector('#chatError');
   const backdrop = root.querySelector('.chat-history-backdrop');
   const counselorNameEl = root.querySelector('#chatCounselorName');
+  const profileBar = root.querySelector('#studentProfileBar');
+
+  function saveStudentProfile() {
+    try {
+      localStorage.setItem('npu_student_profile', JSON.stringify(state.studentProfile || {}));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function renderProfileBar() {
+    if (!profileBar) return;
+    profileBar.querySelectorAll('[data-action="set-degree"]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.value === state.studentProfile.degree);
+    });
+    const campusHost = profileBar.querySelector('#profileCampusGroup');
+    if (campusHost) {
+      const campuses = Array.isArray(state.settings?.school_campuses) ? state.settings.school_campuses : [];
+      campusHost.innerHTML = campuses
+        .slice(0, 4)
+        .map((c) => `<button class="profile-chip ${state.studentProfile.campus === c ? 'is-active' : ''}" type="button" data-action="set-campus" data-value="${esc(c)}">${esc(c)}</button>`)
+        .join('');
+    }
+  }
 
   /* ----------------------- 历史会话渲染 ----------------------- */
   function renderHistory() {
@@ -630,6 +723,7 @@ export function mount(root) {
         conversation_id: state.conversationId,
         channel: 'web',
         session_key: state.conversationId ? `web:${state.conversationId}` : state.sessionKey,
+        student_profile: state.studentProfile,
       };
       const response = await sendChatStream(payload, {
         signal: controller.signal,
@@ -638,6 +732,7 @@ export function mount(root) {
           const message = ensureStreamMessage();
           message.navigation = meta?.navigation;
           message.pages = meta?.pages || [];
+          message.cards = Array.isArray(meta?.cards) ? meta.cards : [];
           paintStream();
         },
         onDelta: (chunk) => {
@@ -659,6 +754,7 @@ export function mount(root) {
           id: response?.message_id,
           content: response?.reply || streamMessage.content || '（服务未返回内容）',
           citations: Array.isArray(response?.citations) ? response.citations : [],
+          cards: Array.isArray(response?.cards) ? response.cards : [],
           model: response?.model,
           provider_type: response?.provider_type,
           latency_ms: response?.latency_ms,
@@ -674,6 +770,7 @@ export function mount(root) {
           role: 'assistant',
           content: response?.reply || '（服务未返回内容）',
           citations: Array.isArray(response?.citations) ? response.citations : [],
+          cards: Array.isArray(response?.cards) ? response.cards : [],
           model: response?.model,
           provider_type: response?.provider_type,
           latency_ms: response?.latency_ms,
@@ -743,21 +840,78 @@ export function mount(root) {
   }
 
   /* ----------------------- 会话操作 ----------------------- */
-  function openHandoffModal() {
+  const FALLBACK_TEMPLATES = [
+    { type: 'consult', label: '一般人工咨询', description: '对政策细节有疑问、需要辅导员进一步确认或解答。', fields: [], tips: '简要说明问题和联系方式，辅导员将在工作时间内回复。' },
+    { type: 'leave', label: '请假审批预审', description: '病假、事假、实习/竞赛离校预审。', fields: [
+      { key: 'student_name', label: '姓名', required: true, type: 'text', placeholder: '例如：张三' },
+      { key: 'student_id', label: '学号 / 班级', required: true, type: 'text', placeholder: '例如：2024xxxxxx' },
+      { key: 'leave_type', label: '请假类型', required: true, type: 'select', options: ['事假', '病假', '公假/竞赛', '节假日/其他离校'] },
+      { key: 'start_time', label: '开始日期/时间', required: true, type: 'text', placeholder: '2026-12-12 08:00' },
+      { key: 'end_time', label: '结束日期/时间', required: true, type: 'text', placeholder: '2026-12-14 20:00' },
+      { key: 'destination', label: '去向与详细事由', required: true, type: 'textarea', placeholder: '说明离校去向与事由' },
+      { key: 'parent_notified', label: '家长是否已知情同意', required: true, type: 'select', options: ['已知情同意', '尚未告知（需补充）', '校内不离校无需'] },
+      { key: 'proof_note', label: '证明材料说明', required: false, type: 'text', placeholder: '如医院证明/竞赛通知' },
+    ], tips: '提交后辅导员可直接核对并在校内系统审批。' },
+  ];
+
+  async function ensureTemplates() {
+    if (Array.isArray(state.handoffTemplates)) return state.handoffTemplates;
+    try {
+      const data = await getHandoffTemplates();
+      if (Array.isArray(data?.items) && data.items.length) {
+        state.handoffTemplates = data.items;
+        return state.handoffTemplates;
+      }
+    } catch {
+      /* 降级用内置模板 */
+    }
+    state.handoffTemplates = FALLBACK_TEMPLATES;
+    return state.handoffTemplates;
+  }
+
+  function renderIntakeFields(tpl) {
+    const fields = Array.isArray(tpl?.fields) ? tpl.fields : [];
+    const tip = tpl?.tips ? `<p class="field-help">${esc(tpl.tips)}</p>` : '';
+    if (!fields.length) return tip;
+    return `${tip}<div class="intake-fields">${fields
+      .map((f) => {
+        const star = f.required ? ' <span class="is-required">*</span>' : '';
+        if (f.type === 'select') {
+          return `<label class="field"><span class="field-label">${esc(f.label)}${star}</span><select class="input" data-intake-key="${esc(f.key)}"${f.required ? ' required' : ''}>${(f.options || []).map((opt) => `<option value="${esc(opt)}">${esc(opt)}</option>`).join('')}</select></label>`;
+        }
+        if (f.type === 'textarea') {
+          return `<label class="field"><span class="field-label">${esc(f.label)}${star}</span><textarea class="input" rows="2" maxlength="800" data-intake-key="${esc(f.key)}" placeholder="${esc(f.placeholder || '')}"${f.required ? ' required' : ''}></textarea></label>`;
+        }
+        return `<label class="field"><span class="field-label">${esc(f.label)}${star}</span><input class="input" maxlength="200" data-intake-key="${esc(f.key)}" placeholder="${esc(f.placeholder || '')}"${f.required ? ' required' : ''} /></label>`;
+      })
+      .join('')}</div>`;
+  }
+
+  async function openHandoffModal(presetType = 'consult') {
     if (!state.conversationId) {
       toast('请先发送一条消息，再联系辅导员', 'info');
       return;
     }
+    const templates = await ensureTemplates();
+    if (!alive) return;
+    const initialType = templates.some((t) => t.type === presetType) ? presetType : (templates[0]?.type || 'consult');
     const lastAssistant = [...state.messages].reverse().find((item) => item.role === 'assistant');
     const modal = openModal({
-      title: '联系辅导员',
-      subtitle: '提交后会生成工单，辅导员在工作时间回复',
+      title: '联系辅导员 / 事务预审',
+      subtitle: '先按提示填好基础信息，辅导员核对后可更快处理',
       body: `<form class="form" id="handoffForm">
+        <label class="field">
+          <span class="field-label">办理类型</span>
+          <select class="input" name="request_type">
+            ${templates.map((t) => `<option value="${esc(t.type)}"${t.type === initialType ? ' selected' : ''}>${esc(t.label)}</option>`).join('')}
+          </select>
+        </label>
+        <div id="intakeFieldsContainer">${renderIntakeFields(templates.find((t) => t.type === initialType))}</div>
         <label class="field">
           <span class="field-label">原因</span>
           <select class="input" name="reason">
+            <option value="confirm">需要人工确认/审批</option>
             <option value="not_solved">问题没解决</option>
-            <option value="confirm">需要人工确认</option>
             <option value="personal">涉及个人情况</option>
             <option value="complaint">投诉建议</option>
             <option value="other">其他</option>
@@ -769,15 +923,34 @@ export function mount(root) {
         </label>
         <label class="field">
           <span class="field-label">补充说明 <span class="field-tip">（选填）</span></span>
-          <textarea class="input" name="note" rows="3" maxlength="500" placeholder="例如：奖助材料截止时间需要确认"></textarea>
+          <textarea class="input" name="note" rows="2" maxlength="500" placeholder="例如：材料已放附件/截止本周五"></textarea>
         </label>
       </form>`,
       footer: `<button class="btn btn-ghost" type="button" data-modal-cancel>取消</button>
         <button class="btn btn-primary" type="button" data-modal-submit>${icon('send')}<span>提交工单</span></button>`,
     });
     const form = modal.body.querySelector('#handoffForm');
+    const typeSelect = form.querySelector('[name="request_type"]');
+    const fieldsHost = form.querySelector('#intakeFieldsContainer');
+    typeSelect?.addEventListener('change', () => {
+      const tpl = templates.find((t) => t.type === typeSelect.value);
+      if (fieldsHost) fieldsHost.innerHTML = renderIntakeFields(tpl);
+    });
     modal.footer.querySelector('[data-modal-cancel]')?.addEventListener('click', () => modal.close());
     modal.footer.querySelector('[data-modal-submit]')?.addEventListener('click', async (event) => {
+      const reqType = typeSelect?.value || 'consult';
+      const tpl = templates.find((t) => t.type === reqType);
+      const structured = {};
+      for (const f of tpl?.fields || []) {
+        const el = form.querySelector(`[data-intake-key="${CSS.escape(f.key)}"]`);
+        const val = String(el?.value || '').trim();
+        if (f.required && !val) {
+          toast(`请填写必填项：${f.label}`, 'warning');
+          el?.focus();
+          return;
+        }
+        if (val) structured[f.key] = val;
+      }
       const button = event.currentTarget;
       setButtonBusy(button, true, '提交中…');
       try {
@@ -787,6 +960,8 @@ export function mount(root) {
           reason: form.querySelector('[name="reason"]').value,
           contact: form.querySelector('[name="contact"]').value.trim(),
           note: form.querySelector('[name="note"]').value.trim(),
+          request_type: reqType,
+          structured_payload: structured,
         });
         modal.close();
         toast(`已提交：${data.ticket_no}。${data.sla || ''}`, 'success', { title: '工单已创建' });
@@ -926,6 +1101,23 @@ export function mount(root) {
       case 'handoff-open':
         openHandoffModal();
         break;
+      case 'intake-open':
+        openHandoffModal(trigger.dataset.requestType || 'consult');
+        break;
+      case 'set-degree': {
+        const val = trigger.dataset.value || '';
+        state.studentProfile.degree = state.studentProfile.degree === val ? '' : val;
+        saveStudentProfile();
+        renderProfileBar();
+        break;
+      }
+      case 'set-campus': {
+        const val = trigger.dataset.value || '';
+        state.studentProfile.campus = state.studentProfile.campus === val ? '' : val;
+        saveStudentProfile();
+        renderProfileBar();
+        break;
+      }
       case 'crisis-ack':
         toast('已记录。请务必直接联系辅导员或拨打 120/110。', 'info');
         break;
@@ -1065,6 +1257,7 @@ export function mount(root) {
 
   /* ----------------------- 初始化 ----------------------- */
   updateComposer();
+  renderProfileBar();
   renderMessages();
   renderHistory();
   // 若切页前有请求在飞，返回后恢复「思考中」气泡，避免用户误以为已结束
@@ -1086,6 +1279,7 @@ export function mount(root) {
           state.settings.quick_questions = FALLBACK_SETTINGS.quick_questions;
         }
         state.settingsReady = true;
+        renderProfileBar();
         if (counselorNameEl) counselorNameEl.textContent = state.settings.counselor_name || '小南';
         const avatar = root.querySelector('.chat-head-avatar');
         if (avatar) avatar.textContent = initial(state.settings.counselor_name);

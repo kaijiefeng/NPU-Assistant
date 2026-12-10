@@ -22,7 +22,8 @@ READ_TOOLS = {
 }
 
 WRITE_TOOLS = {
-    "import_url", "import_text", "set_scan_directory", "scan_dir", "reindex_document",
+    "import_url", "import_text", "upsert_micro_note", "add_page_aliases",
+    "set_scan_directory", "scan_dir", "reindex_document",
     "retry_job", "cancel_job", "gap_suggest", "gap_collect", "gap_link", "gap_resolve",
     "gap_ignore", "subscription_create", "subscription_delete", "subscription_toggle",
     "subscription_check", "subscription_collect", "subscription_ignore", "alert_ack",
@@ -141,8 +142,15 @@ def _seed(monkeypatch, tmp_path):
         "collect_suggestion",
         lambda gap_id, url, title=None: {"document": {"id": "doc-gap", "title": title or "缺口收录"}},
     )
+    page_id = db.new_id()
+    db.execute(
+        "INSERT INTO wiki_pages(id, slug, title, summary, body_md, aliases, tags, status, "
+        "version, source_count, created_at, updated_at) VALUES(?, ?, ?, ?, ?, '[]', '[]', 'ready', 1, 0, ?, ?)",
+        (page_id, "coverage-page", "联调词条", "用于别名补充", "正文", now, now),
+    )
     return {
         "doc": doc_id,
+        "page": page_id,
         "gaps": gaps,
         "failed_job": failed_job["id"],
         "queued_job": queued_job["id"],
@@ -156,7 +164,7 @@ def _seed(monkeypatch, tmp_path):
 def test_registry_is_fully_covered():
     registered = set(agent_tools.REGISTRY)
     assert registered == READ_TOOLS | WRITE_TOOLS | DANGER_TOOLS
-    assert len(registered) == 45
+    assert len(registered) == 47
 
 
 def test_all_read_tools_through_agent(monkeypatch, script, tmp_path):
@@ -192,6 +200,8 @@ def test_all_write_tools_through_agent(monkeypatch, script, tmp_path):
     calls = [
         ("import_url", {"url": "https://example.edu/article", "title": "联调网页"}),
         ("import_text", {"text": "这是一段用于联调的测试文本，长度足够触发收录流程。", "title": "联调文本"}),
+        ("upsert_micro_note", {"content": "东区澡堂本周检修，有效期至 2026-12-31", "title": "东区澡堂检修通知"}),
+        ("add_page_aliases", {"page_id": ids["page"], "aliases": ["别名测试", "口语叫法"]}),
         ("set_scan_directory", {"path": ids["scan_dir"]}),
         ("scan_dir", {"path": ids["scan_dir"]}),
         ("reindex_document", {"document_id": ids["doc"]}),

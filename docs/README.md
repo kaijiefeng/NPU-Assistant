@@ -33,6 +33,8 @@
 | [开发契约](CONTRACT.md) | 协作开发 | 范围、写作用域、API 概览、纪律 |
 | [API 速览](API.md) | 前后端联调 | 接口清单与示例 |
 | [检索控制](RETRIEVAL-CONTROL.md) | 问答质量 | 完整性判断、远程兜底 |
+| [ELI5 通俗技术报告](eli5/README.md) | 开发/新人交接 | 图文并茂 HTML 设计报告（演进原理、数据流与审阅复盘） |
+| [演进 Checklist](EVOLUTION-CHECKLIST.md) | 产品/开发 | Personal Campus Agent Batch A–D 任务清单与交付状态 |
 | [v0.2.2 验收](AGENT-MULTITURN-TOOLS-VERIFICATION.md) | 开发/测试 | 管理助手多轮、45 工具、真实模型全功能验收 |
 | [代码审阅 2026-11-14（历史）](CODE-REVIEW-2026-11-14.md) | 开发/评审 | 多子智能体交叉复核结论与当时修复优先级 |
 | [E2E 交互验收](E2E-VERIFICATION.md) | 开发/测试 | computer use 场景引擎、沙箱隔离、人类化操作、覆盖率与 CI |

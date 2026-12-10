@@ -79,11 +79,21 @@ def _chat_params(payload: dict) -> dict:
     else:
         # 新建会话：未传 session_key 时生成随机标识，避免匿名用户共用「anonymous」会话串号
         session_key = session_key or _new_session_key(channel)
+
+    raw_profile = payload.get("student_profile")
+    student_profile: dict[str, str] = {}
+    if isinstance(raw_profile, dict):
+        for field_key in ("degree", "campus", "grade", "college"):
+            val = str(raw_profile.get(field_key) or "").strip()[:40]
+            if val:
+                student_profile[field_key] = val
+
     return {
         "question": message,
         "channel": channel,
         "conversation_id": conversation_id,
         "session_key": session_key,
+        "student_profile": student_profile or None,
     }
 
 

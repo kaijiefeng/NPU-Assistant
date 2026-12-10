@@ -7861,3 +7861,29 @@ body.agent-fullscreen main.view { visibility: hidden; }
   .agent-tool-record > summary { min-height: 38px; }
   .agent-refill { min-height: 36px; }
 }
+
+/* Batch A: 办事卡、材料清单与事务预审 */
+.action-cards { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.action-card { border: 1px solid var(--line); border-radius: 12px; background: #fbfcff; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.action-card.is-intake { background: var(--npu-blue-50); border-color: rgba(21, 87, 192, 0.22); }
+.action-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.action-card-head strong { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); }
+.action-card-head .i { width: 14px; height: 14px; color: var(--npu-blue-600); flex: none; }
+.action-card-sub { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.5; }
+.action-card-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+.action-card-block { display: flex; flex-direction: column; gap: 4px; }
+.action-card-label { font-size: 11px; font-weight: 600; color: var(--muted); }
+.action-card-steps, .action-card-checklist { margin: 0; padding-left: 18px; font-size: 12px; color: var(--ink-2); line-height: 1.55; }
+.action-card-checklist { list-style: none; padding-left: 0; display: flex; flex-direction: column; gap: 4px; }
+.checklist-item { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.checklist-item input:checked + span { text-decoration: line-through; color: var(--muted); }
+.action-card-files { display: flex; flex-wrap: wrap; gap: 6px; }
+.kind-filter-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.desk-oa-box { margin: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.intake-fields { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fbfcff; }
+.is-required { color: var(--red); }
+.student-profile-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 16px; border-bottom: 1px solid var(--line); background: #fbfcff; font-size: 11.5px; }
+.profile-bar-label { color: var(--muted); }
+.profile-campus-group { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.profile-chip { padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); background: #fff; color: var(--ink-2); font: inherit; font-size: 11.5px; cursor: pointer; }
+.profile-chip.is-active { background: var(--npu-blue-50); border-color: var(--npu-blue-500); color: var(--npu-blue-700); font-weight: 600; }

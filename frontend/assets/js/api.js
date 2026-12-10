@@ -367,6 +367,10 @@ export const resolveGap = (id, payload = {}) =>
   post(`/insights/gaps/${encodeURIComponent(id)}/resolve`, payload);
 export const ignoreGap = (id, payload = {}) =>
   post(`/insights/gaps/${encodeURIComponent(id)}/ignore`, payload);
+export const verifyGap = (id) =>
+  post(`/insights/gaps/${encodeURIComponent(id)}/verify`, {});
+export const applyGapAlias = (id, payload = {}) =>
+  post(`/insights/gaps/${encodeURIComponent(id)}/alias`, payload);
 export const listFeedback = (params = {}) => get('/insights/feedback', params);
 export const updateFeedbackStatus = (id, payload) =>
   post(`/insights/feedback/${encodeURIComponent(id)}/status`, payload);
@@ -376,6 +380,7 @@ export const recomputeGaps = (days = 90) => post('/insights/recompute', { days }
 /* ------------------------------------------------------------------ */
 /* 转人工 / 危机（v0.2.0）                                              */
 /* ------------------------------------------------------------------ */
+export const getHandoffTemplates = () => get('/handoff/templates');
 export const createHandoff = (payload) => post('/handoff', payload);
 export const getHandoffTicket = (ticketNo, token) =>
   get(`/handoff/ticket/${encodeURIComponent(ticketNo)}`, { token });
@@ -387,6 +392,16 @@ export const replyHandoff = (id, payload) =>
   post(`/handoff/${encodeURIComponent(id)}/reply`, payload);
 export const resolveHandoff = (id, payload = {}) =>
   post(`/handoff/${encodeURIComponent(id)}/resolve`, payload);
+export const distillHandoff = (id, payload = {}) =>
+  post(`/handoff/${encodeURIComponent(id)}/distill`, payload);
+export async function exportHandoffsCsv(params = {}) {
+  const headers = needsAdminToken('GET', '/handoff/export') ? withAdminToken({}) : {};
+  const res = await fetch(buildUrl('/handoff/export', params), { headers });
+  if (!res.ok) {
+    throw new ApiError(`导出失败（HTTP ${res.status}）`, { status: res.status });
+  }
+  return res.text();
+}
 export const listCrisisEvents = (params = {}) => get('/crisis/events', params);
 export const updateCrisisStatus = (id, payload) =>
   post(`/crisis/events/${encodeURIComponent(id)}/status`, payload);
@@ -434,8 +449,8 @@ export const seedKnowledge = seedWiki;
 /* Wiki 词条                                                           */
 /* ------------------------------------------------------------------ */
 export const getWikiTree = () => get('/wiki/tree');
-export const listWikiPages = ({ q = '', tag = '', limit = 50, offset = 0 } = {}) =>
-  get('/wiki/pages', { q, tag, limit, offset });
+export const listWikiPages = ({ q = '', tag = '', kind = '', limit = 50, offset = 0 } = {}) =>
+  get('/wiki/pages', { q, tag, kind, limit, offset });
 export const getWikiPage = (id) => get(`/wiki/pages/${encodeURIComponent(id)}`);
 export const updateWikiPage = (id, body) =>
   put(`/wiki/pages/${encodeURIComponent(id)}`, body);

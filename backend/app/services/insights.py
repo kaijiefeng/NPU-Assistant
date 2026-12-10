@@ -30,6 +30,12 @@ REASON_LABELS = {
 }
 STATUSES = {"open", "triaged", "resolved", "ignored"}
 GAP_STATUSES = {"open", "linked", "resolved", "ignored"}
+GAP_KIND_LABELS = {
+    "missing_doc": "缺少资料",
+    "alias_gap": "别名缺失",
+    "detail_gap": "细节不足",
+    "conflict": "口径冲突/过期",
+}
 
 _STOPWORDS = {
     "什么", "怎么", "怎样", "如何", "哪些", "哪个", "多少", "为什么", "是否", "可以",
@@ -70,20 +76,62 @@ def _gap_reasons(retrieval: dict | None, fallback: bool, rating: int | None,
     data = retrieval if isinstance(retrieval, dict) else {}
     if data.get("chitchat") or data.get("non_campus"):
         return []
-    if not data.get("wiki_used"):
-        reasons.append("no_hit")
-    if data.get("complete") is False:
-        reasons.append("incomplete")
-    if data.get("remote_used"):
-        reasons.append("remote")
-    if fallback:
-        reasons.append("fallback")
+    if data.get("handoff_escalated"):
+        reasons.append("handoff_escalated")
+    elif data.get("rephrase_followup"):
+        reasons.append("rephrase_followup")
+    else:
+        if not data.get("wiki_used"):
+            reasons.append("no_hit")
+        if data.get("complete") is False:
+            reasons.append("incomplete")
+        if data.get("remote_used"):
+            reasons.append("remote")
+        if fallback:
+            reasons.append("fallback")
     if rating == -1:
         reasons.append("negative_feedback")
     if reason_code in ALLOWED_REASONS and reason_code not in {"other"}:
         reasons.append(reason_code)
     # Deduplicate while preserving order.
     return list(dict.fromkeys(reasons))
+
+
+def classify_gap(question: str, reasons: list[str]) -> tuple[str, str]:
+    """对缺口进行精细归因，返回 ``(gap_kind, suggested_page_id)``。"""
+    reason_set = set(reasons or [])
+    if reason_set & {"expired", "bad_citation"}:
+        return "conflict", ""
+
+    q_tokens = _tokens(question)
+    suggested_page_id = ""
+    best_overlap = 0.0
+    if q_tokens:
+        try:
+            pages = db.query("SELECT id, title, aliases, summary FROM wiki_pages WHERE status = 'ready' LIMIT 300")
+            for page in pages:
+                aliases = db.from_json(page.get("aliases"), [])
+                blob = f"{page.get('title') or ''} {' '.join(str(a) for a in (aliases if isinstance(aliases, list) else []))} {page.get('summary') or ''}"
+                p_tokens = _tokens(blob)
+                if not p_tokens:
+                    continue
+                inter = len(q_tokens & p_tokens)
+                if inter == 0:
+                    continue
+                overlap = inter / max(1, len(q_tokens))
+                if overlap > best_overlap:
+                    best_overlap = overlap
+                    suggested_page_id = str(page["id"])
+        except Exception:  # pragma: no cover
+            suggested_page_id = ""
+
+    if "no_hit" in reason_set and best_overlap >= 0.35 and suggested_page_id:
+        return "alias_gap", suggested_page_id
+    if reason_set & {"incomplete", "negative_feedback", "rephrase_followup", "handoff_escalated"} and best_overlap >= 0.35:
+        return "detail_gap", suggested_page_id
+    if "no_hit" in reason_set:
+        return "missing_doc", suggested_page_id
+    return "detail_gap", suggested_page_id
 
 
 def _merge_reasons(existing: list[str], incoming: Iterable[str]) -> list[str]:
@@ -138,25 +186,31 @@ def _upsert_gap(
         channels = {str(existing.get("channel") or ""), str(channel or "")}
         channels.discard("")
         priority = _priority_for(count, channels, merged)
+        gap_kind, suggested_page_id = classify_gap(question, merged)
         db.execute(
             "UPDATE knowledge_gaps SET count = ?, reasons = ?, last_seen_at = ?, "
-            "priority = ?, updated_at = ? WHERE id = ?",
+            "priority = ?, gap_kind = ?, suggested_page_id = CASE WHEN ? <> '' THEN ? ELSE suggested_page_id END, "
+            "updated_at = ? WHERE id = ?",
             (
                 count,
                 db.to_json(merged),
                 timestamp,
                 priority,
+                gap_kind,
+                suggested_page_id,
+                suggested_page_id,
                 timestamp,
                 existing["id"],
             ),
         )
         return db.query_one("SELECT * FROM knowledge_gaps WHERE id = ?", (existing["id"],))
     gap_id = db.new_id()
+    gap_kind, suggested_page_id = classify_gap(question, reasons)
     db.execute(
         "INSERT INTO knowledge_gaps(id, question, normalized_key, sample_message_id, "
         "channel, count, reasons, first_seen_at, last_seen_at, status, priority, "
-        "created_at, updated_at) "
-        "VALUES(?, ?, ?, ?, ?, 1, ?, ?, ?, 'open', ?, ?, ?)",
+        "gap_kind, suggested_page_id, created_at, updated_at) "
+        "VALUES(?, ?, ?, ?, ?, 1, ?, ?, ?, 'open', ?, ?, ?, ?, ?)",
         (
             gap_id,
             str(question or "").strip()[:500],
@@ -167,6 +221,8 @@ def _upsert_gap(
             timestamp,
             timestamp,
             _priority_for(1, {str(channel or "web")}, reasons),
+            gap_kind,
+            suggested_page_id,
             timestamp,
             timestamp,
         ),
@@ -370,12 +426,27 @@ def update_feedback_status(feedback_id: str, status: str, handled_by: str = "") 
 def _row_to_gap(row: dict, *, detail: bool = False) -> dict:
     reasons = db.from_json(row.get("reasons"), [])
     suggestions = db.from_json(row.get("suggestions"), [])
+    gap_kind = str(row.get("gap_kind") or "missing_doc")
+    suggested_page_id = str(row.get("suggested_page_id") or "")
+    suggested_page = (
+        db.query_one("SELECT id, title, aliases FROM wiki_pages WHERE id = ?", (suggested_page_id,))
+        if suggested_page_id
+        else None
+    )
+    if suggested_page:
+        suggested_page["aliases"] = db.from_json(suggested_page.get("aliases"), [])
     item = {
         "id": row["id"],
         "question": row.get("question") or "",
         "count": int(row.get("count") or 1),
         "channel": row.get("channel") or "web",
         "reasons": reasons if isinstance(reasons, list) else [],
+        "gap_kind": gap_kind,
+        "gap_kind_label": GAP_KIND_LABELS.get(gap_kind, "缺少资料"),
+        "suggested_page_id": suggested_page_id,
+        "suggested_page": suggested_page,
+        "verified_at": row.get("verified_at"),
+        "verified_hit": row.get("verified_hit"),
         "priority": int(row.get("priority") or 0),
         "status": row.get("status") or "open",
         "first_seen_at": row.get("first_seen_at"),
@@ -472,11 +543,13 @@ def update_gap(gap_id: str, action: str, *, page_id: str = "", document_id: str 
             (page_id or row.get("linked_page_id"), document_id or row.get("linked_document_id"),
              note or row.get("note") or "", timestamp, gap_id),
         )
+        verify_gap_hit(gap_id)
     elif action == "resolve":
         db.execute(
             "UPDATE knowledge_gaps SET status = 'resolved', note = ?, updated_at = ? WHERE id = ?",
             (note or row.get("note") or "", timestamp, gap_id),
         )
+        verify_gap_hit(gap_id)
     elif action == "ignore":
         db.execute(
             "UPDATE knowledge_gaps SET status = 'ignored', note = ?, updated_at = ? WHERE id = ?",
@@ -490,6 +563,60 @@ def update_gap(gap_id: str, action: str, *, page_id: str = "", document_id: str 
     else:
         raise ValueError("不支持的操作")
     return get_gap(gap_id)
+
+
+def verify_gap_hit(gap_id: str) -> dict:
+    """用缺口原问题重跑导航，检验补库/加别名后是否已可命中（Batch B3）。"""
+    from . import wiki_nav
+
+    row = db.query_one("SELECT id, question FROM knowledge_gaps WHERE id = ?", (gap_id,))
+    if not row:
+        raise ValueError("知识缺口不存在")
+    question = str(row.get("question") or "").strip()
+    pages, navigation = wiki_nav.select_pages_with_method(question)
+    hit = 1 if pages else 0
+    now_ts = db.now()
+    db.execute(
+        "UPDATE knowledge_gaps SET verified_at = ?, verified_hit = ?, updated_at = ? WHERE id = ?",
+        (now_ts, hit, now_ts, gap_id),
+    )
+    return {
+        "gap_id": gap_id,
+        "verified_hit": bool(hit),
+        "verified_at": now_ts,
+        "method": navigation.get("method") or "none",
+        "matched_pages": [{"id": p["id"], "title": p["title"]} for p in pages],
+    }
+
+
+def apply_alias_fix(gap_id: str, *, page_id: str = "", aliases: list[str] | None = None) -> dict:
+    """将缺口口语问法/关键词一键补充为目标词条别名并验证命中（Batch B3）。"""
+    from . import wiki_builder
+
+    row = db.query_one("SELECT * FROM knowledge_gaps WHERE id = ?", (gap_id,))
+    if not row:
+        raise ValueError("知识缺口不存在")
+    target_id = str(page_id or row.get("suggested_page_id") or row.get("linked_page_id") or "").strip()
+    if not target_id:
+        raise ValueError("请指定要补充别名的目标词条")
+    question = str(row.get("question") or "").strip()
+    candidate_aliases = [str(a).strip() for a in (aliases or []) if str(a).strip()]
+    if not candidate_aliases:
+        # 提取问题短语或高信息词作为别名候选
+        tokens = [t for t in sorted(_tokens(question), key=len, reverse=True) if len(t) >= 2]
+        if len(question) <= 24:
+            candidate_aliases.append(question.rstrip("？?。！! "))
+        candidate_aliases.extend(tokens[:3])
+    if not candidate_aliases:
+        raise ValueError("无法从问题中提取有效别名，请手动输入")
+    page = wiki_builder.add_page_aliases(target_id, candidate_aliases)
+    updated = update_gap(
+        gap_id,
+        "link",
+        page_id=target_id,
+        note=f"已补充别名：{'、'.join(candidate_aliases[:4])}",
+    )
+    return {"ok": True, "page": page, "gap": updated}
 
 
 def overview(days: int = 7) -> dict:

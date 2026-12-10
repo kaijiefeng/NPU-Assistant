@@ -490,3 +490,31 @@ Invoke-RestMethod -Method Post ("http://127.0.0.1:8000/api/bots/channels/" + $co
 - **高危确认**：删除文档 / 全量重建 / 批准运维修复标记 `dangerous`，服务端设确认门——首次调用返回 `{"need_confirm": true}`，模型复述参数并取得用户同意后带 `"confirm": true` 重调才真正执行。
 - **长任务**：扫描目录、重编、找备选、订阅检查、运维修复等返回 `job_id`，模型用 `get_job` 工具轮询。
 - **降级**：LLM 不可用（熔断/超时）时返回固定话术，不暴露内部错误。
+
+## 11. 办事卡与结构化事务预审（Batch A）
+
+| 接口 | 鉴权 | 说明 |
+|---|---|---|
+| `GET /api/wiki/pages?kind=` | 公开 | 新增 `kind` 过滤参数（`policy\|guide\|template\|contact`）；词条对象新增 `page_kind` 与 `action_card` |
+| `PUT /api/wiki/pages/{id}` | 需管理权限 | 支持更新 `page_kind` 与 `action_card`（校验 URL 安全协议与字段长度） |
+| `POST /api/chat` / `/api/chat/stream` | 公开 | 返回新增 `cards` 数组（包含 `action_card` 办事步骤/材料清单/物料下载链接与 `intake_trigger` 预审触发卡） |
+| `GET /api/handoff/templates` | 公开 | 返回事务预审表单模板（一般咨询/请假审批/证明盖章/缓考申请/报销资助/其他） |
+| `POST /api/handoff` | 公开 | 新增可选 `request_type` 与 `structured_payload`，服务端自动生成 `precheck_note` 与 `oa_summary` |
+| `GET /api/handoff/export` | 需管理权限 | 导出结构化工单 CSV 台账（UTF-8 BOM，支持 `status`/`request_type`/`days` 过滤） |
+
+## 12. 日常自进化闭环（Batch B）
+
+| 接口 | 鉴权 | 说明 |
+|---|---|---|
+| `POST /api/handoff/{id}/distill` | 需管理权限 | 将已回复/解决工单脱敏提炼为 Wiki 草稿词条（`needs_review`，幂等记录 `distilled_page_id`） |
+| `POST /api/insights/gaps/{id}/verify` | 需管理权限 | 用缺口原问题重跑导航并更新 `verified_hit` / `verified_at` |
+| `POST /api/insights/gaps/{id}/alias` | 需管理权限 | 一键将缺口关键词补充为目标词条 `aliases` 并关联验证 |
+| 机器人 `#记住` / `#勘误` | 通道管理员 | 一句话秒级生成/更新带 `expires_at` 有效期的微知识词条；管理助手新增 `upsert_micro_note` / `add_page_aliases` 工具 |
+
+## 13. Campus Pack 通用化与外部事务连接器预留（Batch C & D）
+
+| 接口 | 鉴权 | 说明 |
+|---|---|---|
+| `GET/PUT /api/settings` | 公开白名单 / `settings:write` | 新增 `school_name`、`school_short_name`、`ticket_prefix`、`school_campuses`、`official_email_domains`、`official_phone_prefixes` |
+| `POST /api/chat` / `/api/chat/stream` | 公开 | 新增可选 `student_profile`（`degree`/`campus`/`grade`/`college`），用于导航加权与回答定制 |
+| `GET/POST/DELETE /api/agent/connectors` | `settings:write` | 注册/查看/删除 `mcp_http` / `openapi` / `webhook` 连接器（密钥脱敏，支持 `student`/`admin` 范围、`read`/`draft`/`commit` 风险分级与 `ephemeral` 标记） |

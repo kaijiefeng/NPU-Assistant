@@ -89,7 +89,9 @@
  "sources":[{"document_id":"…","document_title":"…","source_file":"…","section":"…","quote":"…"}]}
 ```
 
-另返回 `navigation:{method,pages:[{id,title}]}`；`fallback` 语义不变（真实 LLM 成功=false，降级=true）。
+另返回 `navigation:{method,pages:[{id,title}]}` 与 `cards:[{kind,page_id,page_title,page_kind,action_card,attachments}]`（可选附加 `intake_trigger` 预审入口卡）；`fallback` 语义不变（真实 LLM 成功=false，降级=true）。
+同会话连续追问纠偏（如“不是这个/我是说…”）与主动转人工信号会自动记录进 `knowledge_gaps`（含 `gap_kind` 归因与 `verified_hit` 回归状态）。
+请求可带可选 `student_profile`（`degree`/`campus`/`grade`/`college`），仅作用于当次导航加权与提示词定制，不进入公共 Wiki；外部连接器通过 `ExecutionContext` 严格隔离学生端与管理端工具范围。
 
 ### 5.3 源文件（wiki-core）
 | 方法 | 路径 | 说明 |

@@ -126,6 +126,7 @@ def _page_dict(row: dict | None) -> dict | None:
         return None
     aliases = db.from_json(row.get("aliases"), [])
     tags = db.from_json(row.get("tags"), [])
+    action_card = db.from_json(row.get("action_card"), {})
     fresh = freshness.freshness_for(
         published_at=row.get("published_at"),
         effective_at=row.get("effective_at"),
@@ -153,6 +154,8 @@ def _page_dict(row: dict | None) -> dict | None:
         "academic_year": fresh["academic_year"],
         "doc_type": row.get("doc_type") or "general",
         "verified_by": row.get("verified_by") or "",
+        "page_kind": wiki_builder.normalize_page_kind(row.get("page_kind")),
+        "action_card": action_card if isinstance(action_card, dict) else {},
         "freshness": fresh,
     }
 
@@ -166,6 +169,8 @@ def _page_card(page: dict) -> dict:
         "summary": page["summary"],
         "tags": page["tags"],
         "status": page["status"],
+        "page_kind": page.get("page_kind") or "policy",
+        "action_card": page.get("action_card") or {},
         "source_count": page["source_count"],
         "updated_at": page["updated_at"],
         "freshness": page.get("freshness") or {},
@@ -291,17 +296,21 @@ def wiki_tree() -> dict:
 def list_pages(
     q: str | None = None,
     tag: str | None = None,
+    kind: str | None = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> dict:
-    """词条列表：支持关键词（标题/摘要/别名）与标签筛选、分页。"""
+    """词条列表：支持关键词（标题/摘要/别名）、标签与形态筛选、分页。"""
     needle = (q or "").strip().lower()
     tag_filter = (tag or "").strip()
+    kind_filter = (kind or "").strip().lower()
     rows = db.query("SELECT * FROM wiki_pages ORDER BY updated_at DESC, rowid DESC")
     items: list[dict] = []
     for row in rows:
         page = _page_dict(row)
         if not page:
+            continue
+        if kind_filter and (page.get("page_kind") or "policy") != kind_filter:
             continue
         if tag_filter and tag_filter not in (page.get("tags") or []):
             continue
@@ -343,6 +352,8 @@ def update_page(page_id: str, payload: dict) -> dict:
         "verified_at",
         "academic_year",
         "doc_type",
+        "page_kind",
+        "action_card",
         "expected_version",
     }
     unknown = set(data) - allowed
@@ -395,6 +406,18 @@ def update_page(page_id: str, payload: dict) -> dict:
             raise HTTPException(status_code=400, detail="不支持的 doc_type")
         updates.append("doc_type = ?")
         params.append(doc_type)
+    if "page_kind" in data:
+        raw_kind = str(data.get("page_kind") or "policy").strip().lower()
+        if raw_kind not in wiki_builder.ALLOWED_PAGE_KINDS:
+            raise HTTPException(status_code=400, detail="不支持的 page_kind")
+        updates.append("page_kind = ?")
+        params.append(raw_kind)
+    if "action_card" in data:
+        raw_card = data.get("action_card")
+        if raw_card is not None and not isinstance(raw_card, dict):
+            raise HTTPException(status_code=400, detail="action_card 必须是 JSON 对象")
+        updates.append("action_card = ?")
+        params.append(db.to_json(wiki_builder.normalize_action_card(raw_card)))
 
     updates.extend(["status = 'ready'", "version = version + 1", "updated_at = ?"])
     params.extend([db.now()])
